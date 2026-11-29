@@ -1,0 +1,131 @@
+Eksperimen Horizontal Dasar (3 instance) - Anggota 2
+====================================================
+Waktu      : Minggu, 29 November 2026, 16:09 WIB
+Stack      : docker compose up --build -d  (app1, app2, app3 + nginx sebagai load balancer)
+Nginx      : 1.31.10 (image nginx:alpine), worker_processes 1, upstream app_backend (Round Robin)
+Load test  : 300 request, concurrency 30, timeout 5 detik, target http://localhost:8080/
+Catatan    : load_test.py masih skeleton (TODO milik Anggota 3) saat pengujian, jadi dipakai
+             skrip sementara dengan parameter yang sama. Skripnya terlihat lengkap di Run 1.
+
+----------------------------------------------------------------------
+Run 1  (screenshot: bukti/horizontal-3-instance.png)
+----------------------------------------------------------------------
+$ date
+Sun Nov 29 04:09:10 PM WIB 2026
+$ docker compose ps --format "table {{.Name}}\t{{.Service}}\t{{.Status}}\t{{.Ports}}"
+time="2026-11-29T16:09:10+07:00" level=warning msg="/home/syu/Dev/temp/tugas-10-arsitektur-cloud-skalabel/docker-compose.yml: the attribute `version` is obsolete, it will be ignored, please remove it to avoid potential confusion"
+NAME                                         SERVICE   STATUS              PORTS
+tugas-10-arsitektur-cloud-skalabel-app1-1    app1      Up About a minute   
+tugas-10-arsitektur-cloud-skalabel-app2-1    app2      Up About a minute   
+tugas-10-arsitektur-cloud-skalabel-app3-1    app3      Up About a minute   
+tugas-10-arsitektur-cloud-skalabel-nginx-1   nginx     Up About a minute   0.0.0.0:8080->80/tcp, [::]:8080->80/tcp
+$ python3 - <<'EOF'
+> import time, urllib.request, concurrent.futures as cf
+> from collections import Counter
+> 
+> URL, N, C = "http://localhost:8080/", 300, 30
+> 
+> def kirim(_):
+>     t0 = time.perf_counter()
+>     try:
+>         body = urllib.request.urlopen(URL, timeout=5).read().decode()
+>         return body.split(":")[-1].strip(), (time.perf_counter() - t0) * 1000
+>     except Exception:
+>         return "ERROR", None
+> 
+> print(f"Mengirim {N} request dengan concurrency {C} ...")
+> mulai = time.perf_counter()
+> with cf.ThreadPoolExecutor(max_workers=C) as ex:
+>     hasil = list(ex.map(kirim, range(N)))
+> durasi = time.perf_counter() - mulai
+> 
+> lat = [ms for _, ms in hasil if ms is not None]
+> hitung = Counter(inst for inst, _ in hasil)
+> print(f"Selesai dalam {durasi:.2f} detik")
+> print(f"Sukses: {len(lat)} | Gagal: {N - len(lat)}")
+> if lat:
+>     print(f"Latensi avg: {sum(lat)/len(lat):.1f} ms (min: {min(lat):.1f} ms, max: {max(lat):.1f} ms)")
+> print("Distribusi beban per instance:")
+> for inst, jml in sorted(hitung.items()):
+>     print(f"  {inst}: {jml} request ({jml / N:.1%})")
+> EOF
+Mengirim 300 request dengan concurrency 30 ...
+Selesai dalam 0.66 detik
+Sukses: 300 | Gagal: 0
+Latensi avg: 61.2 ms (min: 52.0 ms, max: 88.2 ms)
+Distribusi beban per instance:
+  app1: 100 request (33.3%)
+  app2: 100 request (33.3%)
+  app3: 100 request (33.3%)
+
+----------------------------------------------------------------------
+Run 2 dan Run 3  (perintah sama persis dengan Run 1)
+----------------------------------------------------------------------
+### Run 2
+Mengirim 300 request dengan concurrency 30 ...
+Selesai dalam 0.65 detik
+Sukses: 300 | Gagal: 0
+Latensi avg: 60.7 ms (min: 52.5 ms, max: 83.1 ms)
+Distribusi beban per instance:
+  app1: 100 request (33.3%)
+  app2: 100 request (33.3%)
+  app3: 100 request (33.3%)
+### Run 3
+Mengirim 300 request dengan concurrency 30 ...
+Selesai dalam 0.65 detik
+Sukses: 300 | Gagal: 0
+Latensi avg: 61.4 ms (min: 51.3 ms, max: 83.0 ms)
+Distribusi beban per instance:
+  app1: 100 request (33.3%)
+  app2: 100 request (33.3%)
+  app3: 100 request (33.3%)
+
+----------------------------------------------------------------------
+Validasi sisi server setelah 3 run (3 x 300 = 900 request)
++ urutan Round Robin dengan 6 request berurutan
+(screenshot: bukti/horizontal-3-instance-validasi.png)
+----------------------------------------------------------------------
+$ for s in app1 app2 app3; do echo "$s: $(docker compose logs --no-log-prefix $s 2>/dev/null | grep -c '"GET /') request tercatat"; done
+app1: 300 request tercatat
+app2: 300 request tercatat
+app3: 300 request tercatat
+$ docker compose logs --no-log-prefix nginx 2>/dev/null | grep -oE 'upstream=[0-9.:]+' | sort | uniq -c
+    300 upstream=172.19.0.2:8000
+    300 upstream=172.19.0.3:8000
+    300 upstream=172.19.0.4:8000
+$ docker compose logs --no-log-prefix nginx 2>/dev/null | grep -oE 'upstream_status=[0-9]+(, [0-9]+)*' | sort | uniq -c
+    900 upstream_status=200
+$ docker compose exec -T nginx getent hosts app1 app2 app3
+time="2026-11-29T16:09:49+07:00" level=warning msg="/home/syu/Dev/temp/tugas-10-arsitektur-cloud-skalabel/docker-compose.yml: the attribute `version` is obsolete, it will be ignored, please remove it to avoid potential confusion"
+172.19.0.2        app1  app1
+172.19.0.3        app2  app2
+172.19.0.4        app3  app3
+$ for i in 1 2 3 4 5 6; do curl -s http://localhost:8080/; done
+Ditangani oleh instance: app1
+Ditangani oleh instance: app2
+Ditangani oleh instance: app3
+Ditangani oleh instance: app1
+Ditangani oleh instance: app2
+Ditangani oleh instance: app3
+$ docker compose logs --no-log-prefix nginx 2>/dev/null | grep 'upstream=' | tail -6 | grep -oE 'upstream=[0-9.:]+'
+upstream=172.19.0.2:8000
+upstream=172.19.0.3:8000
+upstream=172.19.0.4:8000
+upstream=172.19.0.2:8000
+upstream=172.19.0.3:8000
+upstream=172.19.0.4:8000
+
+----------------------------------------------------------------------
+Run konfirmasi dengan nginx.conf final (setelah baris error_log ... warn ditambahkan)
+----------------------------------------------------------------------
+Run pertama setelah cek health check (16:20:52) hasilnya 105/91/104 karena efek request
+percobaan saat app2 kembali; detailnya di bukti/nginx-health-check-pasif.txt. Run berikutnya:
+Run ulang langsung setelahnya (16:22:00)
+Mengirim 300 request dengan concurrency 30 ...
+Selesai dalam 0.64 detik
+Sukses: 300 | Gagal: 0
+Latensi avg: 59.4 ms (min: 52.5 ms, max: 78.3 ms)
+Distribusi beban per instance:
+  app1: 100 request (33.3%)
+  app2: 100 request (33.3%)
+  app3: 100 request (33.3%)

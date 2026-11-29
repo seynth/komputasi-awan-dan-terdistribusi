@@ -1,0 +1,125 @@
+Cek singkat health check pasif di nginx.conf - Anggota 2
+========================================================
+Waktu   : Minggu, 29 November 2026, 16:10-16:22 WIB (setelah eksperimen horizontal)
+Tujuan  : memastikan parameter max_fails=3, fail_timeout=30s, proxy_next_upstream, dan
+          proxy_connect_timeout 2s bekerja. Ini hanya request berurutan dengan curl,
+          bukan load test. Eksperimen resiliensi lengkap (load test + docker stop di
+          tengah proses) tetap bagian Anggota 4.
+
+Langkah :
+  1. docker compose stop app2
+  2. 9 request berurutan:
+     for i in $(seq 1 9); do r=$(curl -s -m 10 -w '|%{http_code}|%{time_total}s' http://localhost:8080/ | tr -d '\n'); echo "req $i -> $r"; done
+  3. lihat error log nginx: docker compose logs --no-log-prefix nginx | grep -E '\[(error|warn)\]'
+     (bagian ", client: ..." di ujung baris dipotong supaya ringkas)
+  4. 4 request lagi selagi app2 masih mati, lalu docker compose start app2
+  5. setelah fail_timeout (30 detik) lewat, 6 request lagi
+
+Format baris: req N -> <body response>|<HTTP status>|<waktu total>
+
+Output:
+IP app2 sebelum stop: 172.19.0.3        app2  app2
+ Container tugas-10-arsitektur-cloud-skalabel-app2-1 Stopping 
+ Container tugas-10-arsitektur-cloud-skalabel-app2-1 Stopped 
+16:10:44
+req 1 -> Ditangani oleh instance: app1|200|0.052349s
+req 2 -> Ditangani oleh instance: app3|200|2.055137s
+req 3 -> Ditangani oleh instance: app3|200|0.052273s
+req 4 -> Ditangani oleh instance: app1|200|0.052689s
+req 5 -> Ditangani oleh instance: app3|200|2.054267s
+req 6 -> Ditangani oleh instance: app1|200|0.052470s
+req 7 -> Ditangani oleh instance: app3|200|0.052953s
+req 8 -> Ditangani oleh instance: app1|200|2.054323s
+req 9 -> Ditangani oleh instance: app3|200|0.052481s
+--- nginx error log (upstream)
+2026/11/29 09:10:46 [error] 29#29: *1815 upstream timed out (110: Operation timed out) while connecting to upstream
+2026/11/29 09:10:48 [error] 29#29: *1822 upstream timed out (110: Operation timed out) while connecting to upstream
+2026/11/29 09:10:50 [error] 29#29: *1829 upstream timed out (110: Operation timed out) while connecting to upstream
+16:11:04
+--- request saat app2 masih mati (app2 sudah ditandai down, harusnya tanpa jeda 2 dtk)
+req 1 -> Ditangani oleh instance: app1|200|0.051812s
+req 2 -> Ditangani oleh instance: app3|200|0.052570s
+req 3 -> Ditangani oleh instance: app1|200|0.051712s
+req 4 -> Ditangani oleh instance: app3|200|0.053147s
+ Container tugas-10-arsitektur-cloud-skalabel-app2-1 Starting 
+ Container tugas-10-arsitektur-cloud-skalabel-app2-1 Started 
+IP app2 setelah start: 172.19.0.3        app2  app2
+16:11:05
+16:12:10
+--- setelah fail_timeout 30 dtk lewat (app2 sudah hidup lagi)
+req 1 -> Ditangani oleh instance: app1|200|0.052574s
+req 2 -> Ditangani oleh instance: app3|200|0.052224s
+req 3 -> Ditangani oleh instance: app2|200|0.051397s
+req 4 -> Ditangani oleh instance: app1|200|0.051270s
+req 5 -> Ditangani oleh instance: app3|200|0.051281s
+req 6 -> Ditangani oleh instance: app2|200|0.051072s
+
+=== Tambahan: setelah error_log diubah ke level warn ===
+Catatan: nginx -s reload pertama tidak memuat config baru karena bind mount satu file
+masih menunjuk inode lama; config baru baru terbaca setelah docker compose restart nginx.
+Waktu sebelum stop: 16:15:26
+ Container tugas-10-arsitektur-cloud-skalabel-app2-1 Stopping 
+ Container tugas-10-arsitektur-cloud-skalabel-app2-1 Stopped 
+Waktu setelah stop: 16:15:36
+req 1 -> Ditangani oleh instance: app1|200|0.052772s
+req 2 -> Ditangani oleh instance: app3|200|2.055045s
+req 3 -> Ditangani oleh instance: app3|200|0.052695s
+req 4 -> Ditangani oleh instance: app1|200|0.052461s
+req 5 -> Ditangani oleh instance: app3|200|0.919709s
+req 6 -> Ditangani oleh instance: app1|200|0.052820s
+req 7 -> Ditangani oleh instance: app3|200|0.053012s
+req 8 -> Ditangani oleh instance: app1|200|2.055214s
+req 9 -> Ditangani oleh instance: app3|200|0.052881s
+--- nginx error log (warn + error)
+2026/11/29 09:15:38 [error] 22#22: *3 upstream timed out (110: Operation timed out) while connecting to upstream
+2026/11/29 09:15:39 [error] 22#22: *10 connect() failed (113: Host is unreachable) while connecting to upstream
+2026/11/29 09:15:42 [warn] 22#22: *17 upstream server temporarily disabled while connecting to upstream
+2026/11/29 09:15:42 [error] 22#22: *17 upstream timed out (110: Operation timed out) while connecting to upstream
+ Container tugas-10-arsitektur-cloud-skalabel-app2-1 Starting 
+ Container tugas-10-arsitektur-cloud-skalabel-app2-1 Started 
+IP app2 setelah start: 172.19.0.3        app2  app2
+
+--- docker events untuk app2 (kenapa docker stop butuh 10 detik)
+Perintah: docker events --since 6m --until <saat itu> --filter container=tugas-10-arsitektur-cloud-skalabel-app2-1 \
+          --filter event=kill --filter event=die --format '{{.Time}} {{.Action}} signal=... exitCode=...'
+          (kolom waktu diubah ke jam lokal WIB)
+16:14:18 kill signal=15 exitCode=
+16:14:28 kill signal=9 exitCode=
+16:14:28 die signal= exitCode=137
+16:15:26 kill signal=15 exitCode=
+16:15:36 kill signal=9 exitCode=
+16:15:36 die signal= exitCode=137
+(signal 15 = SIGTERM diabaikan python3 sebagai PID 1, signal 9 = SIGKILL 10 detik kemudian, exit code 137)
+(16:14 = percobaan sebelum nginx di-restart, saat config lama masih terpakai; 16:15 = percobaan di atas)
+
+=== Efek sisa health check pada load test berikutnya (16:20-16:22 WIB) ===
+Setelah cek di atas tidak ada request lagi sampai 16:20, jadi hitungan gagal app2 masih 3.
+Load test (perintah sama dengan bukti/horizontal-3-instance.txt) dijalankan dua kali:
+
+Run konfirmasi dengan nginx.conf final (16:20:52)
+Mengirim 300 request dengan concurrency 30 ...
+Selesai dalam 0.61 detik
+Sukses: 300 | Gagal: 0
+Latensi avg: 58.3 ms (min: 51.7 ms, max: 83.7 ms)
+Distribusi beban per instance:
+  app1: 105 request (35.0%)
+  app2: 91 request (30.3%)
+  app3: 104 request (34.7%)
+
+Urutan selesai 45 request pertama run 16:20:52 menurut log akses nginx (1=app1 2=app2 3=app3):
+1 3 3 2 1 3 1 3 1 3 3 3 1 1 1 1 1 1 3 3 1 3 3 1 1 3 1 3 1 3 3 1 2 3 1 3 2 1 3 1 2 3 2 1 2 
+Baris ke berapa saja app2 (172.19.0.3) muncul, 12 pertama: 4 33 37 41 43 45 50 53 56 58 60 63 
+Semua 300 baris: upstream_status=200 dengan satu alamat upstream (tidak ada retry).
+Penjelasan: fail_timeout sudah lewat, jadi nginx mengirim satu request percobaan ke app2 (baris 4)
+dan menahan request lain ke app2 sampai percobaan itu selesai dan hitungan gagalnya di-reset.
+Selama itu request yang datang bersamaan hanya dibagi ke app1 dan app3.
+
+Run ulang langsung setelahnya (16:22:00)
+Mengirim 300 request dengan concurrency 30 ...
+Selesai dalam 0.64 detik
+Sukses: 300 | Gagal: 0
+Latensi avg: 59.4 ms (min: 52.5 ms, max: 78.3 ms)
+Distribusi beban per instance:
+  app1: 100 request (33.3%)
+  app2: 100 request (33.3%)
+  app3: 100 request (33.3%)

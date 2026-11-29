@@ -1,10 +1,24 @@
 # Jurnal Proses — Tugas 10
 
 ## Setup Nginx & multi-instance
-- Kendala saat konfigurasi upstream: ...
+- Kendala saat konfigurasi upstream:
+  - Contoh di `instruction.md` memakai `server app1:5000;`, padahal app membaca port dari env `PORT`, dan `docker-compose.yml` mengisinya dengan `8000`. Upstream akhirnya memakai `app1:8000`, `app2:8000`, dan `app3:8000`, sama dengan petunjuk TODO di skeleton `nginx.conf`.
+  - `nginx.conf` masuk ke container lewat bind mount satu file. Setelah file diedit, `nginx -s reload` ternyata masih memuat config lama, karena editor menyimpan file sebagai inode baru (1270188) sementara container masih memegang inode lama (1269913). Config baru baru terbaca setelah `docker compose restart nginx`. Catatan untuk Anggota 3: setelah menambah `app4` di `nginx.conf`, jalankan `docker compose restart nginx`; `nginx -s reload` saja tidak cukup.
+  - Tanpa direktif `error_log`, Nginx memakai level bawaan `error`, sehingga pesan `upstream server temporarily disabled` (level `warn`) tidak pernah muncul di log. Sekarang `nginx.conf` berisi `error_log /var/log/nginx/error.log warn;`.
+  - `proxy_connect_timeout` diturunkan dari bawaan 60 detik ke 2 detik supaya Nginx tidak lama menunggu backend yang tidak menjawab. Angka ini juga di bawah timeout load test (5 detik).
+- Cek health check pasif (app2 dihentikan, request dikirim satu per satu dengan `curl`, dua kali): semua request tetap 200. Di setiap cek, tiga request yang jatuh pada giliran app2 tertahan 0,92 sampai 2,06 detik lalu dilayani app1 atau app3. Setelah kegagalan ketiga, app2 dilewati, dan app2 kembali menerima request setelah dinyalakan lagi dan `fail_timeout` 30 detik habis. Bukti: `bukti/nginx-health-check-pasif.txt`.
+- Catatan untuk eksperimen resiliensi: `docker stop` pada container app butuh 10 detik. `python3 app.py` berjalan sebagai PID 1 dan tidak menangani SIGTERM, jadi Docker baru menghentikannya dengan SIGKILL setelah 10 detik (exit code 137), dan selama itu app masih melayani request. Kalau instance perlu mati seketika, pakai `docker kill` atau `docker stop -t 0`.
+- Setiap perintah `docker compose` memunculkan peringatan ``the attribute `version` is obsolete``. Peringatan ini tidak berbahaya dan hilang kalau baris `version: "3.8"` di `docker-compose.yml` dihapus.
 
 ## Hasil Load Test Horizontal (3 instance)
-- Distribusi request per instance: ...
+- Distribusi request per instance: 300 request dengan concurrency 30, diulang 3 kali. Hasil setiap run sama: app1 100, app2 100, app3 100 (masing-masing 33,3%), 300 sukses dan 0 gagal. Total 900 request terbagi 300/300/300.
+- Validasi sisi server: log app1, app2, dan app3 masing-masing mencatat 300 request `GET /`. Log akses Nginx mencatat 300 request untuk setiap alamat upstream, dan ke-900 request berstatus 200 tanpa percobaan ulang.
+- Durasi dan latensi: 0,65 sampai 0,66 detik per run, latensi rata-rata 60,7 sampai 61,4 ms, minimum 51,3 ms, maksimum 88,2 ms.
+- Kendala: `load_test.py` masih skeleton saat pengujian, jadi dipakai skrip Python sementara dengan parameter yang sama (300 request, 30 thread, timeout 5 detik). Setelah Anggota 3 menyelesaikan `load_test.py`, pengujian bisa diulang dengan `python3 load_test.py`.
+- Urutan baris log akses Nginx selama load test tidak selalu app1, app2, app3, karena Nginx baru menulis baris log ketika request selesai diproses. Urutan giliran round robin ditunjukkan dengan 6 request `curl` berurutan, hasilnya app1, app2, app3, app1, app2, app3.
+- Run konfirmasi dengan `nginx.conf` final (sesudah baris `error_log` ditambahkan): run pertama pukul 16:20 hasilnya 105/91/104, padahal tidak ada retry maupun error. Penyebabnya sisa cek health check: hitungan gagal app2 masih 3, jadi Nginx mengirim satu request percobaan ke app2 dan menahan request lain ke app2 sampai percobaan itu selesai. Di log, app2 hanya melayani 1 dari 32 request pertama. Run berikutnya pukul 16:22 kembali 100/100/100. Untuk Anggota 3 dan 4: kalau sebuah instance baru saja dimatikan lalu dinyalakan lagi, kirim beberapa request dulu sebelum mengambil angka distribusi.
+- Latensi di atas diukur di laptop Linux Anggota 2 lewat Nginx, sedangkan data vertical scaling diukur di laptop Windows Anggota 1 langsung ke `app1`. Untuk membandingkan latensi kedua skenario, keduanya sebaiknya dijalankan ulang di laptop yang sama.
+- Bukti: `bukti/horizontal-3-instance.png`, `bukti/horizontal-3-instance-validasi.png`, `bukti/horizontal-3-instance.txt`.
 
 ## Hasil Setelah Scale-up (4 instance)
 - Distribusi request per instance: ...
