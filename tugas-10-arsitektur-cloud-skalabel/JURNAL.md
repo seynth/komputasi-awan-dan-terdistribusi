@@ -44,6 +44,23 @@
 - Hasil load test (300 request, concurrency 30): 300 sukses, 0 gagal, selesai dalam 0,84 detik, dengan latensi rata-rata 72,1 ms (min 54,1 ms, max 165,9 ms).
 - Analisis singkat: Meski seluruh 300 request berhasil pada beban ringan, latensi maksimum sudah melonjak lebih dari 3x dari jeda buatan `50 ms` menjadi `165,9 ms`. Seluruh beban menumpuk di satu instance sehingga tetap rentan *bottleneck* saat *thundering herd* dan menjadi *Single Point of Failure*.
 
+## Eksperimen Resiliensi (Mematikan 1 Instance Saat Load Test Berjalan)
+- Skenario uji: menjalankan `python load_test.py -n 500 -c 5` ke `http://localhost:8080/` pada stack 4 instance, lalu mematikan paksa `app4` secara instan menggunakan `docker compose stop -t 0 app4` (berhenti dalam `0.0s`). Flag `-t 0` dipakai karena `python3 app.py` sebagai PID 1 mengabaikan `SIGTERM` selama 10 detik.
+- Hasil load test (`load_test.py`):
+  - Total request: 500 (durasi `8,97` detik, throughput `55,7` request/detik).
+  - Sukses: `500` | Gagal: `0` (HTTP 502: `0`).
+  - Distribusi per instance: `app1`: `167` request (`33,4%`), `app2`: `166` request (`33,2%`), `app3`: `167` request (`33,4%`), `app4`: `0` request (sudah berhenti sebelum sempat menyelesaikan request).
+  - Latensi: rata-rata `88,6` ms | min `56,1` ms | p50 `59,4` ms | p95 `79,0` ms | p99 `2058,3` ms | maks `2134,1` ms.
+- Analisis perilaku failover & health check pasif:
+  - Meski `app4` mati, seluruh 500 request tetap berhasil tanpa satu pun error `502 Bad Gateway` karena direktif `proxy_next_upstream error timeout http_502 http_503 http_504;` otomatis mengalihkan request yang gagal ke `app1`, `app2`, dan `app3`.
+  - Dampak deteksi kegagalan terlihat jelas pada *tail latency*: nilai `p50` (`59,4 ms`) dan `p95` (`79,0 ms`) tetap normal, tetapi `p99` melonjak ke `2058,3 ms` dan `maks` ke `2134,1 ms`. Angka sekitar 2 detik ini sesuai dengan `proxy_connect_timeout 2s` saat Nginx mencoba menghubungi `app4` hingga batas `max_fails=3` tercapai, lalu menandai `app4` *temporarily disabled* dan membagi rata seluruh sisa trafik ke 3 instance yang masih hidup.
+- Bukti: [`bukti/resiliensi-load-test.png`](bukti/resiliensi-load-test.png), [`bukti/resiliensi-stop-app4.png`](bukti/resiliensi-stop-app4.png).
+
+## Integrasi & Penyusunan Dokumentasi Akhir
+- Menggabungkan hasil pengujian dan analisis seluruh anggota (Vertical Scaling, Horizontal 3 instance, Scale-up 4 instance, serta analisis Keterbatasan Simulasi Manual vs *Auto-Scaling* Cloud Asli) ke dalam `README.md`.
+- Menambahkan tabel ringkasan perbandingan antar-skenario (Vertical vs Horizontal 3 instance vs Horizontal 4 instance) untuk menjawab studi kasus TicketGo secara menyeluruh.
+- Mengecek konsistensi tautan file bukti pada folder `bukti/` dan menyelaraskan catatan eksperimen antara `README.md` dan `JURNAL.md`.
+
 ## Log Penggunaan AI (Level 2)
 
 > Wajib diisi sesuai kebijakan Level 2 di [`../RUBRIK-UMUM.md`](../RUBRIK-UMUM.md). Tulis "Tidak memakai AI" pada baris pertama jika memang tidak dipakai. Hanya untuk brainstorming ide/outline — bukan untuk kode/analisis/teks akhir.

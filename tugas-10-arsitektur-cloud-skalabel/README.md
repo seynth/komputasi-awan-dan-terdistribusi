@@ -228,3 +228,49 @@ Efek scale-up paling terlihat pada latensi maksimum, yang turun dari 168–192 m
 Pada percobaan pertama, hanya `docker-compose.yml` yang diubah. Container `app4` sudah berjalan, tetapi tiga run load test tetap menghasilkan 100/100/100 tanpa `app4` sama sekali, karena `nginx.conf` belum memuat `server app4:8000` sehingga Nginx tidak tahu backend baru itu ada. Setelah `nginx.conf` diperbarui dan Nginx di-restart, distribusinya menjadi 75/75/75/75.
 
 Kejadian ini menunjukkan kelemahan scaling manual: menambah instance saja tidak cukup, load balancer juga harus diberi tahu, dan langkah itu mudah terlewat. Pada auto-scaling di cloud, pendaftaran instance baru ke load balancer dilakukan otomatis oleh komponen *service discovery* atau *target group*.
+
+<br>
+
+### 4. Keterbatasan Simulasi Manual vs *Auto-Scaling* di Cloud Asli
+
+#### 1. Keterbatasan Simulasi Lokal (Docker Compose)
+Meskipun simulasi berhasil membuktikan distribusi beban (*Round Robin*) dan penambahan kapasitas ke 4 instance, arsitektur lokal ini memiliki beberapa keterbatasan mendasar dibandingkan lingkungan *cloud* produksi untuk kasus lonjakan ekstrem seperti TicketGo:
+
+1. **Penambahan dan Pengurangan Instance Masih Manual (*No Elasticity*):**  
+   Pada Bagian 3, proses *scale-up* dari 3 ke 4 instance harus dilakukan secara manual: mengedit `docker-compose.yml`, mengubah `nginx/nginx.conf`, menjalankan `docker compose up --build -d`, lalu melakukan `docker compose restart nginx`. Pada skenario *thundering herd* (1 juta pengguna masuk dalam 1 menit), intervensi manual jelas terlalu lambat. Sebaliknya, ketika lonjakan trafik mereda, instance berlebih tidak otomatis dimatikan (*scale-in*) sehingga memboroskan sumber daya.
+2. **Pendaftaran Backend Rawan *Human Error*:**  
+   Kendala pada Bagian 3.6 membuktikan bahwa menjalankan container `app4` saja tidak otomatis membuatnya menerima trafik—beban tetap terbagi `100/100/100` sampai daftar `upstream` di `nginx.conf` diperbarui dan Nginx di-restart. Selain itu, pada pengujian di [`bukti/nginx-health-check-pasif.txt`](bukti/nginx-health-check-pasif.txt), perintah `nginx -s reload` tidak memuat perubahan file yang di-*bind mount* sehingga tetap membutuhkan restart container Nginx.
+3. **Keterbatasan *Passive Health Check* dan Tidak Ada *Self-Healing*:**  
+   Nginx versi *open source* hanya menyediakan *health check* pasif (`max_fails=3 fail_timeout=30s`). Berdasarkan bukti di [`bukti/nginx-health-check-pasif.txt`](bukti/nginx-health-check-pasif.txt), saat `app2` mati, Nginx baru menyadarinya setelah 3 request pengguna gagal terhubung (masing-masing tertahan `0,9–2,1 detik`) sebelum menandai `app2` sebagai `temporarily disabled`. Dampak yang sama terlihat saat eksperimen resiliensi dengan `load_test.py` (500 request, concurrency 5) ketika `app4` dihentikan paksa dengan `docker compose stop -t 0 app4`: meski seluruh 500 request tetap sukses (`0` error `502`) karena `proxy_next_upstream` mengalihkan trafik ke `app1`–`app3` (`167`/`166`/`167`), latensi `p99` melonjak ke `2058,3 ms` dan `maks` ke `2134,1 ms` akibat *timeout* koneksi 2 detik sebelum `app4` dinonaktifkan. Selain itu, tidak ada mekanisme *self-healing*: `app4` tetap mati (`0` request) sampai dijalankan kembali secara manual. *(Detail dan bukti: [`JURNAL.md`](JURNAL.md), [`bukti/resiliensi-load-test.png`](bukti/resiliensi-load-test.png), [`bukti/resiliensi-stop-app4.png`](bukti/resiliensi-stop-app4.png)).*
+4. **Semua Instance Berbagi Satu Mesin Fisik & Masih Ada SPOF di Level Host/LB:**  
+   Seluruh container berjalan di satu laptop yang sama sehingga penambahan `app4` tidak benar-benar menambah CPU/RAM fisik (terlihat dari kenaikan *throughput* yang hanya ±4% dari `422,2` ke `439,3 req/detik`). Selain itu, container `nginx` tunggal dan mesin host tetap menjadi *Single Point of Failure*: jika `nginx` atau host bermasalah, seluruh layanan tetap tumbang.
+
+#### 2. Komponen yang Dibutuhkan untuk Menjadi *Auto-Scaling* Cloud Asli
+Agar proses manual di atas berjalan otomatis tanpa campur tangan manusia—seperti pada layanan *cloud* (misalnya AWS, GCP, atau Kubernetes)—diperlukan komponen-komponen berikut:
+
+| Proses Manual di Simulasi | Komponen di Cloud Asli | Peran & Cara Kerja Otomatis |
+| :--- | :--- | :--- |
+| Memantau hasil `load_test.py` dan penggunaan resource secara manual | **Metric Collector / Monitoring** *(mis. AWS CloudWatch, Prometheus)* | Mengumpulkan metrik *real-time* dari setiap instance dan Load Balancer (utilisasi CPU, memori, *request count per target*, latensi p95/p99, dan panjang antrean). |
+| Mengedit `docker-compose.yml` dan menjalankan `docker compose up` | **Auto-Scaler & Scaling Policy** *(mis. AWS Auto Scaling Group / ASG, Kubernetes HPA)* | Mengevaluasi aturan ambang batas (mis. jika CPU rata-rata > 70% atau request/detik melampaui batas selama X detik), lalu otomatis membuat instance baru dari *template*/*image* standar (*scale-out*) dan menghentikannya saat beban turun (*scale-in*) dengan *cooldown period*. |
+| Menunggu 3 request user gagal (`max_fails=3`) lalu `docker compose start` manual | **Active Health Check & Self-Healing** *(mis. ALB Health Check, Kubernetes Liveness/Readiness Probe)* | Secara berkala mengirim *probe* ke endpoint khusus (mis. `/health`) di latar belakang tanpa menunggu request pengguna gagal. Instance yang *unhealthy* langsung dikeluarkan dari rotasi trafik dan otomatis diganti instance baru oleh ASG. |
+| Mengedit `nginx.conf` dan me-restart Nginx agar `app4` dikenali | **Service Discovery / Dynamic Target Group** *(mis. AWS Target Group, Kubernetes Service)* | Mendaftarkan IP instance baru ke Load Balancer secara otomatis segera setelah lolos *health check*, dan mencabutnya saat *scale-in* tanpa perlu edit konfigurasi atau restart LB. |
+| 1 container `nginx` & seluruh `app` di 1 laptop | **Managed Multi-AZ Load Balancer & Multi-Host Pool** *(mis. AWS ALB/NLB)* | Menyebarkan instance aplikasi ke banyak server fisik di beberapa *Availability Zone* (kapasitas bertambah secara nyata) sekaligus menyediakan Load Balancer yang redundan agar tidak menjadi SPOF. |
+
+Dengan rangkaian komponen tersebut, alur penanganan lonjakan TicketGo berubah menjadi siklus otomatis tertutup: **Metric Collector mendeteksi lonjakan trafik → Auto-Scaler memicu *scale-out* instance baru → Active Health Check memverifikasi kesiapan instance → Target Group/Service Discovery mendaftarkan instance ke Load Balancer → beban langsung terdistribusi tanpa henti**.
+
+---
+
+### 5. Ringkasan Perbandingan Eksperimen (Vertical vs Horizontal Scaling)
+
+Sebagai rangkuman keseluruhan hasil pengujian:
+
+| Skenario | Konfigurasi & Beban Uji | Distribusi Beban | Sukses / Gagal | Durasi Rata-rata | Latensi Rata-rata | Latensi Maksimum | Resiliensi (SPOF Aplikasi) |
+| :--- | :--- | :--- | :---: | ---: | ---: | ---: | :--- |
+| **Vertical Scaling** | 1 instance (`2.0 CPU`, `1 GB RAM`), 300 req (`c=30`) | `app1`: 300 (100%) | 300 / 0 | 0,84 detik | 72,1 ms | 165,9 ms | Rentan (1 instance mati = layanan mati total) |
+| **Horizontal (3 instance)** | 3 instance + Nginx LB *(rata-rata 3 run final)*, 300 req (`c=30`) | 100 / 100 / 100 (33,3%) | 300 / 0 | 0,71 detik | 60,3 ms | 167,6–191,9 ms | Tahan (trafik dialihkan ke instance aktif) |
+| **Horizontal (4 instance)** | 4 instance + Nginx LB *(rata-rata 3 run final)*, 300 req (`c=30`) | 75 / 75 / 75 / 75 (25,0%) | 300 / 0 | 0,68 detik | 58,9 ms | 142,7–156,8 ms | Tahan + beban per instance turun 25% |
+| **Horizontal Resiliensi** | 4 instance + Nginx LB (`app4` dimatikan paksa), 500 req (`c=5`) | 167 / 166 / 167 / 0 (`app4` mati) | 500 / 0 | 8,97 detik | 88,6 ms | 2134,1 ms *(p99: 2058,3 ms)* | Terbukti tahan (`0` error 502; trafik dialihkan ke 3 instance aktif) |
+
+*(Catatan: pengujian dilakukan pada beban kecil dan mesin yang berbeda antar-anggota, sehingga perbandingan antar-skenario dibaca bersama konteks lingkungannya masing-masing.)*
+
+Untuk skenario *thundering herd* seperti **TicketGo**, **Horizontal Scaling yang dikombinasikan dengan Load Balancer dan Auto-Scaling** jauh lebih tangguh dibanding Vertical Scaling: latensi rata-rata lebih rendah (`58,9–60,3 ms` vs `72,1 ms`), kapasitas dapat diperluas tanpa batas fisik satu mesin, serta menghilangkan *Single Point of Failure* pada layer aplikasi.
