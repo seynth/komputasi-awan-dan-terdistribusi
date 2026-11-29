@@ -65,3 +65,31 @@ tugas-10-arsitektur-cloud-skalabel/
 Kebijakan **Level 2 (AI Assisted Idea Generation & Structuring)** berlaku — lihat [`../RUBRIK-UMUM.md`](../RUBRIK-UMUM.md). Boleh bertanya konsep umum load balancing ke AI; **tidak boleh** meminta AI menuliskan isi `# TODO` di `app/app.py`, `nginx/nginx.conf`, atau `load_test.py`. Catat pemakaian AI di "Log Penggunaan AI" pada `JURNAL.md`.
 
 - `JURNAL.md` wajib mencatat apa yang terjadi jika satu instance `app` dimatikan saat load test berjalan (jalankan skenario ini dan catat hasilnya, jangan cuma diklaim tanpa data).
+
+<br>
+
+### 1. Analisis Vertical Scaling: Kerentanan terhadap *Thundering Herd* & *Single Point of Failure*
+
+#### 1. Hasil Eksperimen Vertical Scaling (1 Instance Besar)
+Pengujian dilakukan dengan menjalankan 1 instance aplikasi (`app1`) menggunakan batas resource besar (`cpus: 2.0`, `memory: 1G`) dan mengirim 300 request konkuren (`concurrency = 30`):
+
+| Metrik | Nilai Hasil Tes |
+| :--- | :--- |
+| Konfigurasi Instance | 1 instance (`2.0 CPU`, `1 GB RAM`) |
+| Total Request | 300 |
+| Request Sukses | 300 |
+| Request Gagal / Timeout | 0 |
+| Total Durasi | 0,84 detik |
+| Latensi Rata-rata (Avg) | 72,1 ms |
+| Latensi Minimum / Maksimum | 54,1 ms / 165,9 ms |
+
+*(Bukti pengujian: [`bukti/vertical-scaling.png`](bukti/vertical-scaling.png))*
+
+#### 2. Mengapa Vertical Scaling Rentan terhadap *Thundering Herd* & *Single Point of Failure*
+Pada skala uji kecil (300 request, 30 koneksi konkuren), 1 instance dengan resource besar memang masih mampu memproses seluruh request tanpa error dalam `0,84` detik. Namun, jika diperhatikan pada data latensinya, dengan beban buatan hanya 50 ms (`time.sleep(0.05)`), latensi rata-rata naik menjadi 72,1 ms dan latensi maksimum sudah melonjak lebih dari 3x lipat hingga 165,9 ms akibat antrean pemrosesan pada satu instance.
+
+Pada skenario nyata TicketGo (1 juta pengguna dalam 1 menit), *Vertical Scaling* tetap akan gagal karena:
+1. **Batas Fisik Perangkat Keras (*Hardware Ceiling*):** Baru pada 30 koneksi konkuren saja variasi latensi (*tail latency*) sudah naik ke `165,9 ms`. Ketika jutaan pengguna masuk bersamaan (*thundering herd*), antrean soket (*listen backlog*), *file descriptor*, *thread*, CPU, RAM, dan *bandwidth* satu server akan langsung jenuh sehingga request baru mengalami *timeout* atau *connection refused*.
+2. **Bottleneck Internal Aplikasi:** Menambah CPU/RAM pada satu instance Python tidak meningkatkan *throughput* secara linear karena keterbatasan *Global Interpreter Lock (GIL)* dan kontensi *thread* di dalam satu proses tunggal.
+3. **Single Point of Failure (SPOF):** Karena seluruh trafik hanya dilayani 1 instance (`app1`), jika proses aplikasi *crash*, kehabisan memori (*OOM*), atau perlu *restart* untuk *upgrade* hardware, maka 100% layanan langsung mati total tanpa ada cadangan (*failover*).
+4. **Tidak Elastis & Mahal:** Menyediakan satu server berspesifikasi sangat tinggi hanya untuk menahan lonjakan 1 menit sangat boros saat trafik normal. Sebaliknya, Horizontal Scaling memecah beban ke banyak instance identik di belakang *Load Balancer* sekaligus menghilangkan *Single Point of Failure*.
