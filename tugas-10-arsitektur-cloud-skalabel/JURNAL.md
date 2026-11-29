@@ -21,7 +21,23 @@
 - Bukti: `bukti/horizontal-3-instance.png`, `bukti/horizontal-3-instance-validasi.png`, `bukti/horizontal-3-instance.txt`.
 
 ## Hasil Setelah Scale-up (4 instance)
-- Distribusi request per instance: ...
+- Perubahan konfigurasi: service `app4` ditambahkan di `docker-compose.yml` (`INSTANCE_ID=app4`, `PORT=8000`, ikut di `depends_on` milik nginx), dan `server app4:8000 max_fails=3 fail_timeout=30s;` ditambahkan di upstream `nginx.conf`. Stack dijalankan ulang dengan `docker compose up --build -d`, lalu `docker compose restart nginx`.
+- `docker compose ps` menunjukkan app1, app2, app3, app4, dan nginx berstatus Up. Bukti: `bukti/docker-compose-ps-4-instance.png`.
+- Distribusi request per instance: 300 request dengan concurrency 30, diulang 3 kali di laptop yang sama dengan pengujian ulang 3 instance. Setiap run hasilnya app1 75, app2 75, app3 75, app4 75 (masing-masing 25%), 300 sukses dan 0 gagal. Total 900 request terbagi 225/225/225/225.
+
+- Perbandingan rata-rata 3 run (3 instance → 4 instance):
+  - Durasi per run: 0,71 → 0,68 detik.
+  - Throughput: 422,2 → 439,3 request/detik (naik sekitar 4%).
+  - Latensi rata-rata: 60,3 → 58,9 ms.
+  - p95: 73,7 → 72,7 ms.
+  - Latensi maksimum: 167,6–191,9 ms → 142,7–156,8 ms.
+  
+- Analisis singkat: distribusi langsung menyesuaikan jumlah backend, tetapi peningkatan performanya kecil. Beban 30 koneksi bersamaan masih sanggup dilayani 3 instance (`app.py` memakai `ThreadingHTTPServer`), latensi p50 sudah mendekati jeda buatan 50 ms, dan semua container berbagi CPU laptop yang sama. Efek yang paling terlihat ada di latensi maksimum, yang turun sekitar 27 ms karena antrean per instance lebih pendek. Pembahasan lengkap ada di bagian 3 `README.md`.
+
+- Kendala:
+  - Build pertama gagal di tahap `FROM python:3.12-slim` dengan pesan `failed to fetch anonymous token ... TLS handshake timeout` saat mengunduh image dari Docker Hub. Karena container tidak terbentuk, load test yang terlanjur dijalankan menghasilkan 300 gagal (`URLError: 300`, selesai dalam 41,23 detik). Masalahnya ada di koneksi ke Docker Hub, bukan di kode. Setelah image berhasil diunduh, build dan load test berjalan normal. Output yang gagal tidak dipakai sebagai bukti.
+  - Percobaan scale-up pertama hanya mengubah `docker-compose.yml`. Container `app4` sudah berjalan, tetapi tiga run load test tetap 100/100/100 tanpa `app4`, karena `nginx.conf` belum memuat `server app4:8000`. Setelah `nginx.conf` diperbarui dan Nginx di-restart, hasilnya menjadi 75/75/75/75. Pelajaran: pada scaling manual, menambah instance harus selalu diikuti mendaftarkannya ke load balancer.
+- Bukti: `bukti/horizontal-3-instance-final.txt`, `bukti/horizontal-4-instance-final.txt`, `bukti/horizontal-4-instance.png`, `bukti/docker-compose-ps-4-instance.png`.
 
 ## Hasil Vertical Scaling (1 instance besar)
 - Konfigurasi: 1 instance (`app1`) dengan limit `cpus: 2.0`, `memory: 1G`.
