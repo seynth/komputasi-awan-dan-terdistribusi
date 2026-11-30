@@ -1,0 +1,333 @@
+Eksperimen hapus baris Dockerfile - Anggota 1
+Waktu mulai: 2026-11-30 11:55:16 WIB
+Setiap eksperimen memakai salinan Dockerfile dengan satu perubahan, di folder terpisah.
+Baseline (Dockerfile asli):
+    IMAGE                     ID             DISK USAGE   CONTENT SIZE   EXTRA
+    foodgo-custom-vm:latest   69c51b2ae55f        139MB           34MB        
+    jumlah paket dpkg: 118
+
+===================================================================
+## E01 - hapus 'apt-get update'
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    37,38c37
+    < RUN apt-get update \
+    <     && apt-get install -y --no-install-recommends \
+    ---
+    > RUN apt-get install -y --no-install-recommends \
+
+$ docker build -t foodgo-exp:e01-tanpa-apt-update .
+[exit code build: 1]
+    #6 0.216 E: Unable to locate package cron
+    #6 0.216 E: Unable to locate package curl
+    #6 0.216 E: Unable to locate package rsync
+    #6 0.216 E: Unable to locate package logrotate
+    #6 0.216 E: Package 'ca-certificates' has no installation candidate
+    #6 0.216 E: Unable to locate package tzdata
+    #6 ERROR: process "/bin/sh -c apt-get install -y --no-install-recommends         cron         curl         rsync         logrotate         ca-certificates         tzdata     && ln -snf \"/usr/share/zoneinfo/${TZ}\" /etc/localtime     && echo \"${TZ}\" > /etc/timezone     && rm -rf /var/lib/apt/lists/*" did not complete successfully: exit code: 100
+    0.216 E: Unable to locate package cron
+
+===================================================================
+## E02 - hapus paket 'cron' dari daftar apt-get install
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    39d38
+    <         cron \
+
+$ docker build -t foodgo-exp:e02-tanpa-paket-cron .
+[exit code build: 0]
+$ docker run --rm foodgo-exp:e02-tanpa-paket-cron which cron
+/usr/sbin/cron
+[exit code: 0]
+Kenapa cron masih ada? Status paket cron di image E02:
+    apt-mark showauto -> cron (terpasang otomatis sebagai dependency)
+    Depends logrotate -> cron | anacron | cron-daemon | systemd-sysv
+
+E02b - hapus 'cron' DAN 'logrotate' sekaligus
+Perubahan terhadap Dockerfile asli (diff):
+    39d38
+    <         cron \
+    42d40
+    <         logrotate \
+
+$ docker build -t foodgo-exp:e02b-tanpa-cron-dan-logrotate .
+[exit code build: 0]
+$ docker run --rm foodgo-exp:e02b-tanpa-cron-dan-logrotate which cron
+[exit code: 1]
+
+===================================================================
+## E03 - hapus 'ARG DEBIAN_FRONTEND=noninteractive'
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    22d21
+    < ARG DEBIAN_FRONTEND=noninteractive
+
+$ docker build --no-cache -t foodgo-exp:e03-tanpa-debian-frontend .
+[exit code build: 0]
+Potongan log build saat tzdata dikonfigurasi:
+    #6 13.61 debconf: unable to initialize frontend: Dialog
+    #6 13.61 debconf: falling back to frontend: Readline
+    #6 13.61 debconf: unable to initialize frontend: Readline
+    #6 13.61 debconf: falling back to frontend: Teletype
+    #6 13.63 Configuring tzdata
+    #6 13.63 Please select the geographic area in which you live. Subsequent configuration
+    #6 13.63 Geographic area: 
+    #6 13.63 Current default time zone: '/UTC'
+    #6 13.84 debconf: unable to initialize frontend: Dialog
+    #6 13.84 debconf: falling back to frontend: Readline
+    #6 13.84 debconf: unable to initialize frontend: Readline
+    #6 13.84 debconf: falling back to frontend: Teletype
+$ docker run --rm foodgo-exp:e03-tanpa-debian-frontend bash -c 'cat /etc/timezone; readlink /etc/localtime; date'
+    Asia/Jakarta
+    /usr/share/zoneinfo/Asia/Jakarta
+    Mon Nov 30 11:55:37 WIB 2026
+Pembanding: jumlah baris 'debconf:' di log build (keduanya --no-cache)
+    tanpa DEBIAN_FRONTEND (E03)                  : 13
+    Dockerfile asli (bukti/anggota1-build.log)   : 1
+
+Efek cache BuildKit: Dockerfile E03 yang sama dibangun ulang TANPA --no-cache
+$ docker build -t foodgo-exp:e03-tanpa-debian-frontend .   (build kedua, cache aktif)
+[exit code build: 0]
+    #6 [2/6] RUN apt-get update     && apt-get install -y --no-install-recommends         cron         c
+    #6 CACHED
+    #7 CACHED
+    #8 CACHED
+    #9 CACHED
+    #10 CACHED
+    baris 'debconf:' = 0, baris 'Geographic area' = 0
+    -> langkah apt-get diambil dari cache, jadi pertanyaan tzdata tidak muncul lagi di log.
+
+===================================================================
+## E04 - hapus baris 'ln -snf ... /etc/localtime'
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    45d44
+    <     && ln -snf "/usr/share/zoneinfo/${TZ}" /etc/localtime \
+
+$ docker build -t foodgo-exp:e04-tanpa-localtime .
+[exit code build: 0]
+$ (uji cron) job '* * * * *' mencetak TZ dan date, dibandingkan dengan shell biasa
+    shell biasa: TZ=[Asia/Jakarta] date=Mon Nov 30 11:55:39 WIB 2026
+    job cron  : TZ=[] date=Mon Nov 30 04:56:01 UTC 2026
+    /etc/localtime -> /usr/share/zoneinfo/Etc/UTC
+Pembanding (Dockerfile asli):
+$ (uji cron) job '* * * * *' mencetak TZ dan date, dibandingkan dengan shell biasa
+    shell biasa: TZ=[Asia/Jakarta] date=Mon Nov 30 11:56:01 WIB 2026
+    job cron  : TZ=[] date=Mon Nov 30 11:57:01 WIB 2026
+    /etc/localtime -> /usr/share/zoneinfo/Asia/Jakarta
+
+===================================================================
+## E05 - hapus 'rm -rf /var/lib/apt/lists/*'
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    46,47c46
+    <     && echo "${TZ}" > /etc/timezone \
+    <     && rm -rf /var/lib/apt/lists/*
+    ---
+    >     && echo "${TZ}" > /etc/timezone
+
+$ docker build -t foodgo-exp:e05-tanpa-hapus-apt-lists .
+[exit code build: 0]
+Ukuran image (DISK USAGE = terpakai di disk lokal, CONTENT SIZE = ukuran terkompresi saat push/pull):
+    IMAGE                     ID             DISK USAGE   CONTENT SIZE   EXTRA
+    foodgo-custom-vm:latest   69c51b2ae55f        139MB           34MB        
+    foodgo-exp:e05-tanpa-hapus-apt-lists   a1852cb67e5a        277MB         89.6MB        
+$ docker run --rm foodgo-exp:e05-tanpa-hapus-apt-lists du -sh /var/lib/apt/lists
+    79M	/var/lib/apt/lists
+
+===================================================================
+## E06 - hapus opsi '--no-install-recommends'
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    38c38
+    <     && apt-get install -y --no-install-recommends \
+    ---
+    >     && apt-get install -y \
+
+$ docker build -t foodgo-exp:e06-tanpa-no-install-recommends .
+[exit code build: 0]
+    IMAGE                     ID             DISK USAGE   CONTENT SIZE   EXTRA
+    foodgo-custom-vm:latest   69c51b2ae55f        139MB           34MB        
+    foodgo-exp:e06-tanpa-no-install-recommends   2322c0d4563b        140MB         34.2MB        
+Jumlah paket: asli 118 vs eksperimen 121
+Paket tambahan yang ikut terpasang:
+    libldap-common
+    libsasl2-modules
+    publicsuffix
+
+===================================================================
+## E07 - hapus 'useradd' (mkdir + chown tetap ada)
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    55,56c55
+    < RUN useradd --create-home --shell /bin/bash foodgo \
+    <     && mkdir -p /data /backup \
+    ---
+    > RUN mkdir -p /data /backup \
+
+$ docker build -t foodgo-exp:e07-tanpa-useradd .
+[exit code build: 1]
+    #7 0.198 chown: invalid user: 'foodgo:foodgo'
+    #7 ERROR: process "/bin/sh -c mkdir -p /data /backup     && chown foodgo:foodgo /data /backup" did not complete successfully: exit code: 1
+
+===================================================================
+## E08 - hapus 'WORKDIR /opt/provision'
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    59d58
+    < WORKDIR /opt/provision
+
+$ docker build -t foodgo-exp:e08-tanpa-workdir .
+[exit code build: 0]
+$ docker run --rm foodgo-exp:e08-tanpa-workdir bash -c 'ls -l /provision.sh /opt/provision 2>&1'
+    ls: cannot access '/opt/provision': No such file or directory
+    -rwxr-xr-x 1 root root 1516 Nov 30 11:40 /provision.sh
+$ docker run -d --name exp-e08 foodgo-exp:e08-tanpa-workdir 
+[exit code docker run: 0]
+$ docker ps -a --filter name=exp-e08 --format '{{.Status}}'
+Exited (127)
+$ docker logs exp-e08
+    foodgo-vm: line 1: /opt/provision/provision.sh: No such file or directory
+
+===================================================================
+## E09 - hapus 'COPY provision.sh .'
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    65d64
+    < COPY provision.sh .
+
+$ docker build -t foodgo-exp:e09-tanpa-copy .
+[exit code build: 1]
+    #8 0.132 sed: can't read provision.sh: No such file or directory
+    #8 ERROR: process "/bin/sh -c sed -i 's/\\r$//' provision.sh     && chmod +x provision.sh" did not complete successfully: exit code: 2
+
+===================================================================
+## E10 - hapus 'chmod +x', provision.sh di konteks build tidak punya bit executable (mode 644)
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    66,67c66
+    < RUN sed -i 's/\r$//' provision.sh \
+    <     && chmod +x provision.sh
+    ---
+    > RUN sed -i 's/\r$//' provision.sh
+
+$ ls -l provision.sh   (konteks build E10)
+    -rw-r--r-- provision.sh
+$ docker build -t foodgo-exp:e10-tanpa-chmod .
+[exit code build: 0]
+$ docker run -d --name exp-e10 foodgo-exp:e10-tanpa-chmod 
+[exit code docker run: 0]
+$ docker ps -a --filter name=exp-e10 --format '{{.Status}}'
+Exited (126)
+$ docker logs exp-e10
+    foodgo-vm: line 1: /opt/provision/provision.sh: Permission denied
+    foodgo-vm: line 1: exec: /opt/provision/provision.sh: cannot execute: Permission denied
+
+E10b - Dockerfile sama dengan E10, tapi provision.sh tetap mode 755 (kondisi repo sekarang)
+$ ls -l provision.sh   (konteks build E10b)
+    -rwxr-xr-x provision.sh
+$ docker build -t foodgo-exp:e10b-tanpa-chmod-file-755 .
+[exit code build: 0]
+$ docker run -d --name exp-e10b foodgo-exp:e10b-tanpa-chmod-file-755 
+[exit code docker run: 0]
+$ docker ps -a --filter name=exp-e10b --format '{{.Status}}'
+Up
+$ docker logs exp-e10b
+    2026-11-30 11:57:18 - Provisioning dimulai - simulasi VM baru menyala
+    2026-11-30 11:57:18 - TODO: implementasikan skenario otomasi yang dipilih kelompok
+    2026-11-30 11:57:18 - Provisioning selesai
+
+===================================================================
+## E11 - hapus baris sed, provision.sh tersimpan dengan line ending CRLF (Windows)
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    66,67c66
+    < RUN sed -i 's/\r$//' provision.sh \
+    <     && chmod +x provision.sh
+    ---
+    > RUN chmod +x provision.sh
+
+$ file provision.sh   (konteks build E11)
+    provision.sh: Bourne-Again shell script, ASCII text executable, with CRLF line terminators
+$ docker build -t foodgo-exp:e11-tanpa-sed-crlf .
+[exit code build: 0]
+$ docker run -d --name exp-e11 foodgo-exp:e11-tanpa-sed-crlf 
+[exit code docker run: 0]
+$ docker ps -a --filter name=exp-e11 --format '{{.Status}}'
+Exited (126)
+$ docker logs exp-e11
+    foodgo-vm: /opt/provision/provision.sh: /bin/bash^M: bad interpreter: No such file or directory
+    foodgo-vm: line 1: /opt/provision/provision.sh: Success
+
+E11b - Dockerfile asli (baris sed tetap ada), provision.sh tetap CRLF
+$ docker build -t foodgo-exp:e11b-dengan-sed-crlf .
+[exit code build: 0]
+$ docker run -d --name exp-e11b foodgo-exp:e11b-dengan-sed-crlf 
+[exit code docker run: 0]
+$ docker ps -a --filter name=exp-e11b --format '{{.Status}}'
+Up
+$ docker logs exp-e11b
+    2026-11-30 11:57:28 - Provisioning dimulai - simulasi VM baru menyala
+    2026-11-30 11:57:28 - TODO: implementasikan skenario otomasi yang dipilih kelompok
+    2026-11-30 11:57:28 - Provisioning selesai
+
+===================================================================
+## E12 - hapus baris ENTRYPOINT
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    82d81
+    < ENTRYPOINT ["/bin/bash", "-c", "if [ \"$#\" -gt 0 ]; then exec \"$@\"; fi; exec /opt/provision/provision.sh", "foodgo-vm"]
+
+$ docker build -t foodgo-exp:e12-tanpa-entrypoint .
+[exit code build: 0]
+$ docker image inspect foodgo-exp:e12-tanpa-entrypoint --format 'Entrypoint={{json .Config.Entrypoint}} Cmd={{json .Config.Cmd}}'
+    Entrypoint=null Cmd=["/bin/bash"]
+$ docker run -d --name exp-e12 foodgo-exp:e12-tanpa-entrypoint 
+[exit code docker run: 0]
+$ docker ps -a --filter name=exp-e12 --format '{{.Status}}'
+Exited (0)
+$ docker logs exp-e12
+
+===================================================================
+## E13 - ENTRYPOINT dikembalikan ke versi skeleton ["./provision.sh"]
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    82c82
+    < ENTRYPOINT ["/bin/bash", "-c", "if [ \"$#\" -gt 0 ]; then exec \"$@\"; fi; exec /opt/provision/provision.sh", "foodgo-vm"]
+    ---
+    > ENTRYPOINT ["./provision.sh"]
+
+$ docker build -t foodgo-exp:e13-entrypoint-skeleton .
+[exit code build: 0]
+Tes wajib 'which cron' dengan ENTRYPOINT skeleton (seharusnya langsung keluar dan mencetak /usr/sbin/cron):
+$ docker run -d --name exp-e13 foodgo-exp:e13-entrypoint-skeleton which cron
+[exit code docker run: 0]
+$ docker ps -a --filter name=exp-e13 --format '{{.Status}}'
+Up
+$ docker logs exp-e13
+    2026-11-30 11:57:38 - Provisioning dimulai - simulasi VM baru menyala
+    2026-11-30 11:57:38 - TODO: implementasikan skenario otomasi yang dipilih kelompok
+    2026-11-30 11:57:38 - Provisioning selesai
+Pembanding: tes yang sama dengan ENTRYPOINT di Dockerfile asli:
+$ docker run -d --name exp-e13-asli foodgo-custom-vm which cron
+[exit code docker run: 0]
+$ docker ps -a --filter name=exp-e13-asli --format '{{.Status}}'
+Exited (0)
+$ docker logs exp-e13-asli
+    /usr/sbin/cron
+
+===================================================================
+## E14 - base image diganti 'alpine:3.22'
+===================================================================
+Perubahan terhadap Dockerfile asli (diff):
+    13c13
+    < FROM ubuntu:22.04
+    ---
+    > FROM alpine:3.22
+
+$ docker build -t foodgo-exp:e14-from-alpine .
+[exit code build: 1]
+    #6 0.179 /bin/sh: apt-get: not found
+    #6 ERROR: process "/bin/sh -c apt-get update     && apt-get install -y --no-install-recommends         cron         curl         rsync         logrotate         ca-certificates         tzdata     && ln -snf \"/usr/share/zoneinfo/${TZ}\" /etc/localtime     && echo \"${TZ}\" > /etc/timezone     && rm -rf /var/lib/apt/lists/*" did not complete successfully: exit code: 127
+
+Waktu selesai: 2026-11-30 11:57:47 WIB

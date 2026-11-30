@@ -32,11 +32,77 @@ docker build -t foodgo-custom-vm .
 docker run --rm -it foodgo-custom-vm
 ```
 
+Tanpa argumen, container langsung menjalankan `/opt/provision/provision.sh`, seperti skrip user data yang jalan saat VM pertama kali menyala. Perintah yang ditulis setelah nama image dijalankan sebagai pengganti `provision.sh`, dan ini berguna untuk validasi atau debugging:
+
+```bash
+docker run --rm foodgo-custom-vm which cron   # cek tools, hasilnya /usr/sbin/cron
+docker run --rm -it foodgo-custom-vm bash     # masuk ke shell "VM"
+```
+
 ## Analisis yang Wajib Ditulis di `README.md`
 
 1. Jelaskan mengapa skenario ini termasuk **IaaS** (bukan PaaS/SaaS) — kaitkan dengan siapa yang bertanggung jawab mengelola apa (OS, runtime, aplikasi) di model IaaS.
 2. Jelaskan **perbedaan Docker container vs VM sungguhan** (isolasi kernel, overhead, use case mana yang lebih cocok untuk container vs VM) — dan kapan simulasi Docker ini **tidak cukup** merepresentasikan IaaS asli (mis. jika perusahaan butuh kernel Linux custom atau OS berbeda dari host).
 3. Estimasi kasar: jika ini benar-benar di-deploy ke VM cloud (mis. AWS EC2 t2.micro Free Tier), instance seperti apa yang dibutuhkan dan berapa biayanya jika keluar dari batas free tier?
+
+## Analisis 1: Mengapa skenario ini termasuk IaaS? (Anggota 1)
+
+### Definisi yang kami pakai
+
+NIST SP 800-145 (Mell & Grance, 2011) membedakan model layanan cloud dari lapisan mana yang masih dipegang konsumen. Pada IaaS, konsumen bisa menyediakan sendiri daya pemrosesan, storage, jaringan, dan sumber daya komputasi dasar lain, lalu menjalankan perangkat lunak apa saja di atasnya, termasuk sistem operasi. Konsumen tidak mengelola infrastruktur cloud di bawahnya, tetapi mengendalikan sistem operasi, storage, dan aplikasi yang di-deploy, ditambah kendali terbatas atas sebagian komponen jaringan seperti firewall host. Di PaaS, sistem operasi sudah dipegang provider, dan konsumen hanya mengatur aplikasi beserta lingkungan hosting-nya. Konsumen SaaS tinggal memakai aplikasi milik provider dan paling jauh mengubah pengaturan aplikasi untuk akunnya sendiri.
+
+Shared Responsibility Model milik AWS memakai pembagian yang sama. Keamanan "of the cloud" ditanggung AWS, yaitu semua komponen dari host OS dan lapisan virtualisasi sampai keamanan fisik fasilitasnya, sedangkan keamanan "in the cloud" ditanggung pelanggan. Karena EC2 digolongkan sebagai IaaS, pelanggan EC2 wajib mengelola guest OS (termasuk update dan patch keamanannya), aplikasi dan utilitas yang ia pasang di instance, serta konfigurasi firewall bawaan AWS yang disebut security group.
+
+### Pembagian tanggung jawab per lapisan
+
+| Lapisan | On-premise | IaaS (EC2, simulasi ini) | PaaS | SaaS |
+|---|---|---|---|---|
+| Data: isi `/data`, hasil backup, log | Kami | Kami | Kami | Kami |
+| Aplikasi: skrip otomasi `provision.sh` | Kami | Kami | Kami | Provider |
+| Runtime dan tools: `cron`, `curl`, `rsync`, `logrotate` | Kami | Kami | Provider | Provider |
+| Sistem operasi: Ubuntu 22.04, user, zona waktu, patch | Kami | Kami | Provider | Provider |
+| Virtualisasi (hypervisor) | Kami | Provider | Provider | Provider |
+| Server, storage, dan jaringan fisik | Kami | Provider | Provider | Provider |
+| Gedung data center, listrik, pendingin | Kami | Provider | Provider | Provider |
+
+Pada IaaS, batasnya ada di antara sistem operasi dan virtualisasi. Provider menyerahkan mesin virtual berisi image OS yang dipilih pelanggan, dan sejak mesin itu menyala, semua yang berjalan di atas hypervisor menjadi urusan pelanggan.
+
+### Pekerjaan lapisan OS di Dockerfile kami
+
+| Pekerjaan | Kalau di EC2 | Di simulasi ini |
+|---|---|---|
+| Memilih sistem operasi | Memilih AMI Ubuntu 22.04 | `FROM ubuntu:22.04` |
+| Memasang runtime dan tools | `apt install` lewat SSH atau user data | `apt-get install cron curl rsync logrotate ca-certificates tzdata` |
+| Mengatur zona waktu | `timedatectl set-timezone Asia/Jakarta` | symlink `/etc/localtime` ke `Asia/Jakarta` |
+| Membuat akun dan direktori | `adduser`, `mkdir` | `useradd foodgo`, `mkdir -p /data /backup` |
+| Mengatur hak akses | `chown`, `chmod`, sudoers | `provision.sh` milik root (mode 755); `/data` dan `/backup` milik `foodgo` |
+| Menjalankan otomasi saat mesin menyala | Skrip user data (cloud-init) | `ENTRYPOINT` yang menjalankan `provision.sh` |
+| Membuka port ke luar | Aturan security group | Opsi `-p` saat `docker run`; image ini tidak membuka port apa pun |
+
+Provider dalam simulasi ini adalah Docker Engine dan laptop yang menjalankannya. Keduanya menyediakan CPU, memori, disk, jaringan, dan isolasi proses; tidak satu pun diatur di Dockerfile kami.
+
+### Mengapa bukan PaaS atau SaaS
+
+Di PaaS, provider yang memilih dan mem-patch sistem operasi serta runtime, dan tugas terjadwal biasanya memakai layanan bawaan platform, misalnya `cron.yaml` di Google App Engine atau add-on Heroku Scheduler. Pelanggan cukup mengunggah kode. Tugas ini meminta kami mengerjakan lapisan OS sendiri: memasang paket dengan `apt-get`, menjalankan daemon `cron`, membuat user Linux, dan mengatur zona waktu. Di antara tiga model layanan cloud, hanya IaaS yang menyerahkan pekerjaan semacam itu kepada pelanggan.
+
+Dengan SaaS, kami tidak perlu menulis skrip sama sekali. Backup cukup memakai layanan sinkronisasi seperti Google Drive, dan health check cukup mendaftarkan URL ke layanan pemantau seperti UptimeRobot. Yang tersisa di sisi pelanggan hanya data dan pengaturan akun.
+
+### Konsekuensinya bagi tim
+
+Base image `ubuntu:22.04` yang kami pakai dibuat 17 November 2026, dan saat diuji pada 30 November 2026 sudah ada 4 paket di image kami (pustaka Kerberos seperti `libkrb5-3`) yang punya versi baru di repositori `jammy-security`. Memasang patch itu tugas kami: di VM sungguhan lewat `apt upgrade` berkala, di simulasi ini dengan membangun ulang image. Dukungan standar Ubuntu 22.04 berakhir pada 2027, jadi rencana pindah ke 24.04 pun harus kami susun sendiri.
+
+Daemon `cron` butuh root, jadi container berjalan sebagai root, sama seperti pelanggan EC2 yang memegang akses root lewat `sudo`. Karena skrip di `/opt/provision` nantinya dieksekusi root lewat cron, kami membuatnya milik root dengan mode 755. Saat diuji, `su foodgo -c "echo tambahan >> /opt/provision/provision.sh"` ditolak dengan `Permission denied`, sehingga akun `foodgo` tidak bisa menyisipkan perintah ke skrip yang dijalankan root.
+
+Di EC2, AWS memantau kesehatan hardware dan instance lewat status check, tapi tidak memeriksa apakah skrip kami berhasil. Kalau daemon `cron` berhenti atau backup gagal karena disk penuh, hanya sistem yang kami pasang sendiri yang bisa memberi tahu. Di proyek ini, tugas itu dipegang modul reporting buatan Anggota 4.
+
+### Batas analogi: kernel berpindah ke sisi provider
+
+Di EC2, guest OS mencakup kernel, jadi pelangganlah yang memasang update kernel lalu me-reboot instance. Image Docker hanya berisi userland Ubuntu, sedangkan kernelnya milik host. Di laptop yang kami pakai, `uname -r` dari dalam container menampilkan `7.3.6-3-cachyos`, yaitu kernel laptop itu sendiri, padahal `/etc/os-release` di container menyebut Ubuntu 22.04.5 LTS yang kernel bawaannya seri 5.15. Dalam simulasi ini, garis tanggung jawab bergeser satu lapis ke atas: update kernel dipegang pemilik host, sedangkan di IaaS sungguhan update kernel adalah tugas pelanggan. Perbedaan container dan VM dibahas lebih rinci di analisis Anggota 3.
+
+Sumber dan bukti:
+- Mell, P. & Grance, T. (2011). *The NIST Definition of Cloud Computing* (NIST SP 800-145). https://doi.org/10.6028/NIST.SP.800-145
+- Amazon Web Services. *Shared Responsibility Model*. https://aws.amazon.com/compliance/shared-responsibility-model/
+- Hasil uji image (tools, hak akses, zona waktu, kernel, paket yang menunggu patch): `bukti/anggota1-validasi-image.log`
 
 ## Struktur Submission
 

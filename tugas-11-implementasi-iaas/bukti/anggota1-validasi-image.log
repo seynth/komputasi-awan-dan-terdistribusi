@@ -1,0 +1,204 @@
+Validasi image foodgo-custom-vm - Anggota 1
+Waktu uji (host): 2026-11-30 11:54:01 WIB
+Docker Engine   : 29.10.1
+
+-------------------------------------------------------------------
+## 1. Tes wajib dari instruction.md
+-------------------------------------------------------------------
+$ docker run --rm foodgo-custom-vm which cron
+/usr/sbin/cron
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 2. Semua tools terinstal (lokasi binary + versi paket)
+-------------------------------------------------------------------
+$ docker run --rm foodgo-custom-vm bash -c 'for t in cron curl rsync logrotate service pgrep; do printf "%-10s %s\n" $t $(which $t); done'
+cron       /usr/sbin/cron
+curl       /usr/bin/curl
+rsync      /usr/bin/rsync
+logrotate  /usr/sbin/logrotate
+service    /usr/sbin/service
+pgrep      /usr/bin/pgrep
+[exit code: 0]
+
+$ docker run --rm foodgo-custom-vm dpkg-query -W -f='${Package} ${Version}\n' cron curl rsync logrotate ca-certificates tzdata
+ca-certificates 20260816ubuntu0.22.04.2
+cron 3.0pl1-137ubuntu3
+curl 7.81.0-1ubuntu1.30
+logrotate 3.19.0-1ubuntu1.1
+rsync 3.2.7-0ubuntu0.22.04.7
+tzdata 2026f-0ubuntu0.22.04.1
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 3. Tools benar-benar bisa dipanggil
+-------------------------------------------------------------------
+$ docker run --rm foodgo-custom-vm curl --version
+curl 7.81.0 (x86_64-pc-linux-gnu) libcurl/7.81.0 OpenSSL/3.0.2 zlib/1.2.11 brotli/1.0.9 zstd/1.4.8 libidn2/2.3.2 libpsl/0.21.0 (+libidn2/2.3.2) libssh/0.9.6/openssl/zlib nghttp2/1.43.0 librtmp/2.3 OpenLDAP/2.5.20
+Release-Date: 2022-01-05
+Protocols: dict file ftp ftps gopher gophers http https imap imaps ldap ldaps mqtt pop3 pop3s rtmp rtsp scp sftp smb smbs smtp smtps telnet tftp 
+Features: alt-svc AsynchDNS brotli GSS-API HSTS HTTP2 HTTPS-proxy IDN IPv6 Kerberos Largefile libz NTLM NTLM_WB PSL SPNEGO SSL TLS-SRP UnixSockets zstd
+[exit code: 0]
+
+$ docker run --rm foodgo-custom-vm bash -c 'curl -sS -o /dev/null -w "HTTPS ke example.com -> HTTP %{http_code}\n" https://example.com'
+HTTPS ke example.com -> HTTP 200
+[exit code: 0]
+
+$ docker run --rm foodgo-custom-vm bash -c 'mkdir -p /data/laporan && echo "pesanan hari ini" > /data/laporan/order.txt && rsync -av /data/ /backup/uji-$(date +%Y%m%d-%H%M%S)/ && find /backup -type f'
+sending incremental file list
+created directory /backup/uji-20261130-115404
+./
+laporan/
+laporan/order.txt
+
+sent 197 bytes  received 96 bytes  586.00 bytes/sec
+total size is 17  speedup is 0.06
+/backup/uji-20261130-115404/laporan/order.txt
+[exit code: 0]
+
+$ docker run --rm foodgo-custom-vm logrotate --version
+logrotate 3.19.0
+
+    Default mail command:       /usr/bin/mail
+    Default compress command:   /bin/gzip
+    Default uncompress command: /bin/gunzip
+    Default compress extension: .gz
+    Default state file path:    /var/lib/logrotate/status
+    ACL support:                yes
+    SELinux support:            yes
+[exit code: 0]
+
+$ docker run --rm foodgo-custom-vm bash -c 'service cron start && service cron status && pgrep -a cron'
+ * Starting periodic command scheduler cron
+   ...done.
+ * cron is running
+12 /usr/sbin/cron -P
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 4. Base OS penuh (bukan -slim / -alpine)
+-------------------------------------------------------------------
+$ docker run --rm foodgo-custom-vm bash -c 'grep -E "^(PRETTY_NAME|VERSION_ID|ID)=" /etc/os-release; echo "jumlah paket dpkg: $(dpkg-query -W | wc -l)"; command -v apk || echo "apk (package manager Alpine): tidak ada"'
+PRETTY_NAME="Ubuntu 22.04.5 LTS"
+VERSION_ID="22.04"
+ID=ubuntu
+jumlah paket dpkg: 118
+apk (package manager Alpine): tidak ada
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 5. User dan direktori kerja
+-------------------------------------------------------------------
+$ docker run --rm foodgo-custom-vm bash -c 'id foodgo; ls -ld /home/foodgo /data /backup /opt/provision; ls -l /opt/provision/provision.sh; pwd'
+uid=1000(foodgo) gid=1000(foodgo) groups=1000(foodgo)
+drwxr-xr-x 1 foodgo foodgo  0 Nov 30 11:54 /backup
+drwxr-xr-x 1 foodgo foodgo  0 Nov 30 11:54 /data
+drwxr-x--- 1 foodgo foodgo 54 Nov 30 11:54 /home/foodgo
+drwxr-xr-x 1 root   root   24 Nov 30 11:54 /opt/provision
+-rwxr-xr-x 1 root root 1516 Nov 30 11:54 /opt/provision/provision.sh
+/opt/provision
+[exit code: 0]
+
+$ docker run --rm foodgo-custom-vm bash -c 'su foodgo -c "echo tambahan >> /opt/provision/provision.sh"'
+bash: line 1: /opt/provision/provision.sh: Permission denied
+[exit code: 1]
+
+-------------------------------------------------------------------
+## 6. Zona waktu (shell biasa vs job cron)
+-------------------------------------------------------------------
+$ docker run --rm foodgo-custom-vm bash -c 'cat /etc/timezone; readlink /etc/localtime; date'
+Asia/Jakarta
+/usr/share/zoneinfo/Asia/Jakarta
+Mon Nov 30 11:54:06 WIB 2026
+[exit code: 0]
+
+Uji job cron: job ditulis ke /etc/cron.d, cron dinyalakan, lalu ditunggu
+sampai menit berikutnya. Job mencetak isi variabel TZ dan output date.
+$ docker run --rm foodgo-custom-vm bash -c 'echo "* * * * * root echo \"TZ di env cron=[\$TZ] date=\$(date)\" >> /tmp/cron-smoke.log" > /etc/cron.d/smoke && chmod 0644 /etc/cron.d/smoke && cron && echo "cron start: $(date +%T), menunggu job..." && for i in $(seq 1 75); do [ -s /tmp/cron-smoke.log ] && break; sleep 1; done; cat /tmp/cron-smoke.log'
+cron start: 11:54:07, menunggu job...
+TZ di env cron=[] date=Mon Nov 30 11:55:01 WIB 2026
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 7. Boot normal tanpa argumen: provision.sh jalan otomatis
+-------------------------------------------------------------------
+$ docker run -d --name foodgo-vm-uji foodgo-custom-vm
+34dcb99f90e5ab55225f321a80f81deb333ba73177baf46fa2b0a1058b5a1dfe
+[exit code: 0]
+
+$ docker ps --filter name=foodgo-vm-uji --format '{{.Names}}  {{.Status}}  {{.Command}}'
+foodgo-vm-uji  Up 3 seconds  "/bin/bash -c 'if [ …"
+[exit code: 0]
+
+$ docker logs foodgo-vm-uji
+2026-11-30 11:55:01 - Provisioning dimulai - simulasi VM baru menyala
+2026-11-30 11:55:01 - TODO: implementasikan skenario otomasi yang dipilih kelompok
+2026-11-30 11:55:01 - Provisioning selesai
+[exit code: 0]
+
+$ docker exec foodgo-vm-uji ps -o pid,user,args -e
+    PID USER     COMMAND
+      1 root     /bin/bash /opt/provision/provision.sh
+     16 root     tail -f /dev/null
+     17 root     ps -o pid,user,args -e
+[exit code: 0]
+
+$ docker rm -f foodgo-vm-uji
+foodgo-vm-uji
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 8. Batas tanggung jawab: kernel milik host, patch OS milik kita
+-------------------------------------------------------------------
+Kernel host (laptop):
+$ uname -r
+7.3.6-3-cachyos
+[exit code: 0]
+
+Kernel yang terlihat dari dalam container + versi userland Ubuntu-nya:
+$ docker run --rm foodgo-custom-vm bash -c 'uname -r; grep PRETTY_NAME /etc/os-release'
+7.3.6-3-cachyos
+PRETTY_NAME="Ubuntu 22.04.5 LTS"
+[exit code: 0]
+
+Tanggal base image ubuntu:22.04 yang dipakai:
+$ docker image inspect ubuntu:22.04 --format '{{.Created}}'
+2026-11-17T09:18:27.522347875Z
+[exit code: 0]
+
+Paket di image yang sudah punya versi lebih baru di repositori Ubuntu:
+$ docker run --rm foodgo-custom-vm bash -c 'apt-get update -qq && apt list --upgradable 2>/dev/null | tail -n +2 > /tmp/up.txt; echo "jumlah: $(wc -l < /tmp/up.txt)"; head -5 /tmp/up.txt'
+jumlah: 4
+libgssapi-krb5-2/jammy-updates,jammy-security 1.19.2-2ubuntu0.12 amd64 [upgradable from: 1.19.2-2ubuntu0.10]
+libk5crypto3/jammy-updates,jammy-security 1.19.2-2ubuntu0.12 amd64 [upgradable from: 1.19.2-2ubuntu0.10]
+libkrb5-3/jammy-updates,jammy-security 1.19.2-2ubuntu0.12 amd64 [upgradable from: 1.19.2-2ubuntu0.10]
+libkrb5support0/jammy-updates,jammy-security 1.19.2-2ubuntu0.12 amd64 [upgradable from: 1.19.2-2ubuntu0.10]
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 9. Alasan /backup tidak dijadikan VOLUME
+-------------------------------------------------------------------
+Pembanding: /backup sebagai volume (titik mount) di container ubuntu:22.04 biasa
+$ docker run --rm -v /backup ubuntu:22.04 rm -rf /backup
+rm: cannot remove '/backup': Device or resource busy
+[exit code: 1]
+
+Image foodgo-custom-vm (/backup folder biasa): folder bisa dihapus untuk uji skenario gagal
+$ docker run --rm foodgo-custom-vm bash -c 'rm -rf /backup; ls -ld /backup'
+ls: cannot access '/backup': No such file or directory
+[exit code: 2]
+
+-------------------------------------------------------------------
+## 10. Ringkasan image
+-------------------------------------------------------------------
+$ docker image inspect foodgo-custom-vm --format 'Entrypoint={{json .Config.Entrypoint}}{{println}}Cmd={{json .Config.Cmd}}{{println}}WorkingDir={{.Config.WorkingDir}}'
+Entrypoint=["/bin/bash","-c","if [ \"$#\" -gt 0 ]; then exec \"$@\"; fi; exec /opt/provision/provision.sh","foodgo-vm"]
+Cmd=null
+WorkingDir=/opt/provision
+[exit code: 0]
+
+$ docker images foodgo-custom-vm
+IMAGE                     ID             DISK USAGE   CONTENT SIZE   EXTRA
+foodgo-custom-vm:latest   69c51b2ae55f        139MB           34MB        
+[exit code: 0]
+
