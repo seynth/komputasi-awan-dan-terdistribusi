@@ -129,3 +129,22 @@ tugas-11-implementasi-iaas/
 Kebijakan **Level 2 (AI Assisted Idea Generation & Structuring)** berlaku — lihat [`../RUBRIK-UMUM.md`](../RUBRIK-UMUM.md). Boleh bertanya opsi skenario otomasi apa saja yang umum dipakai; **tidak boleh** meminta AI menuliskan isi `provision.sh` atau `Dockerfile` secara lengkap. Catat pemakaian AI di "Log Penggunaan AI" pada `JURNAL.md`.
 
 - `JURNAL.md` wajib menjelaskan fungsi tiap bagian `provision.sh` yang kalian tulis, termasuk apa yang terjadi jika salah satu baris dihapus (coba sendiri dan catat hasilnya).
+
+<br>
+
+### Skenario Backup Otomatis (Modul Inti provision.sh)
+
+#### 1. Alur Kerja Skrip Inti
+Skenario otomasi yang diimplementasikan adalah backup otomatis terjadwal dengan menyalin isi direktori `/data` ke direktori `/backup/backup-<YYYYMMDD-HHMMSS>` serta mencatat setiap status eksekusi ke `/var/log/automation.log`:
+
+1. **Inisialisasi & Logging (`log()`):** Menentukan variabel `SOURCE_DIR="/data"`, `BACKUP_DIR="/backup"`, dan `LOG_FILE="/var/log/automation.log"`. Setiap pesan dilengkapi *timestamp* dan dicetak ke terminal sekaligus disimpan ke file log (`tee -a`).
+2. **Validasi & Error Handling (`if/else`):**
+   - Mengecek keberadaan folder sumber (`if [ ! -d "$SOURCE_DIR" ]`). Jika tidak ada, skrip mencatat `[ERROR]` dan menghentikan eksekusi tanpa *crash* tak terkendali.
+   - Mengecek apakah folder sumber kosong (`if [ -z "$(ls -A "$SOURCE_DIR")" ]`). Jika kosong, skrip mencatat `[WARN]`.
+   - Memastikan direktori tujuan ber-*timestamp* berhasil dibuat (`mkdir -p "$target_dir"`).
+3. **Eksekusi Penyalinan (`rsync` / `cp`):** Skrip menyalin file secara presisi beserta atributnya menggunakan `rsync -a` (dengan *fallback* `cp -a` bila `rsync` tidak tersedia), lalu mengecek *exit code* untuk mencatat status `[SUCCESS]` atau `[ERROR]` ke `/var/log/automation.log`.
+
+#### 2. Bukti Eksekusi Manual di Dalam Container
+Pengujian manual (`bash /opt/provision/provision.sh`) dilakukan dalam dua kondisi: saat folder `/data` belum ada (memvalidasi *error handling*) dan saat `/data` berisi file (memvalidasi terbentuknya folder `/backup/backup-<timestamp>` dan log sukses).
+
+![Bukti Eksekusi Modul Inti](bukti/bukti-modul-inti.png)

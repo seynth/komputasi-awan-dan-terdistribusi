@@ -1,7 +1,18 @@
 # Jurnal Proses — Tugas 11
 
 ## Pemilihan skenario otomasi
-- Skenario dipilih & alasan: ...
+- Skenario dipilih & alasan: Backup otomatis (`/data` ke `/backup`) dengan *timestamp* dan *error handling*, karena merepresentasikan kebutuhan otomasi operasional server IaaS yang paling umum dan hasilnya mudah diverifikasi secara langsung melalui file backup dan log.
+
+## Penjelasan Fungsi Tiap Bagian `provision.sh`
+- `set -uo pipefail`: Mencegah variabel yang belum didefinisikan digunakan diam-diam dan memastikan kegagalan pada *pipe* terdeteksi.
+- Fungsi `log()`: Menambahkan *timestamp* pada setiap pesan dan menyimpannya ke `/var/log/automation.log` menggunakan `tee -a`. Jika baris ini dihapus, proses tetap berjalan namun tidak ada jejak audit di file log.
+- Pengecekan `if [ ! -d "$SOURCE_DIR" ]`: Menangani kondisi ketika folder `/data` tidak ada. Jika baris validasi ini dihapus, perintah `rsync`/`cp` akan langsung gagal dengan pesan *error* mentah tanpa catatan terstruktur di log.
+- Perintah `rsync -a` (dengan *fallback* `cp -a`): Menyalin isi `/data` ke folder baru `/backup/backup-<timestamp>` agar backup lama tidak tertimpa.
+
+## Bukti otomasi berjalan
+- Ringkasan hasil (detail lengkap di folder `bukti/bukti-modul-inti.png`):
+  - **Uji Error Handling:** Saat `/data` belum ada, log mencatat `[ERROR] Folder sumber /data tidak ditemukan. Backup dibatalkan.`
+  - **Uji Backup Sukses:** Setelah `/data` diisi file contoh dan `bash /opt/provision/provision.sh` dijalankan, folder `/backup/backup-<timestamp>` terbentuk lengkap dengan salinan file, dan `/var/log/automation.log` mencatat status `[SUCCESS]`.
 
 ## Kendala saat build/run
 - Anggota 1 (Dockerfile): dengan ENTRYPOINT bawaan skeleton (`["./provision.sh"]`), tes wajib `docker run --rm foodgo-custom-vm which cron` tidak pernah selesai. Argumen `which cron` diabaikan, `provision.sh` jalan, lalu container tertahan di `tail -f` (uji E13). ENTRYPOINT kami sekarang memeriksa argumen lebih dulu: tanpa argumen ia menjalankan `provision.sh`, dengan argumen ia menjalankan perintah itu.
