@@ -8,6 +8,7 @@
 - Fungsi `log()`: Menambahkan *timestamp* pada setiap pesan dan menyimpannya ke `/var/log/automation.log` menggunakan `tee -a`. Jika baris ini dihapus, proses tetap berjalan namun tidak ada jejak audit di file log.
 - Pengecekan `if [ ! -d "$SOURCE_DIR" ]`: Menangani kondisi ketika folder `/data` tidak ada. Jika baris validasi ini dihapus, perintah `rsync`/`cp` akan langsung gagal dengan pesan *error* mentah tanpa catatan terstruktur di log.
 - Perintah `rsync -a` (dengan *fallback* `cp -a`): Menyalin isi `/data` ke folder baru `/backup/backup-<timestamp>` agar backup lama tidak tertimpa.
+- Modul scheduler (fungsi `setup_logrotate`, `setup_cron`, `start_cron`, `keep_alive`, `shutdown`, `acquire_lock`, `detect_mode`): lihat bagian "Penjelasan modul scheduler dan uji hapus baris (Anggota 3)" di bawah.
 
 ## Bukti otomasi berjalan
 - Ringkasan hasil (detail lengkap di folder `bukti/bukti-modul-inti.png`):
@@ -19,11 +20,16 @@
 - Anggota 1 (Dockerfile): job cron mencatat jam dalam UTC walaupun image sudah punya `ENV TZ=Asia/Jakarta`, karena cron tidak meneruskan environment container ke job-nya (uji E04). Kami mengarahkan `/etc/localtime` ke `Asia/Jakarta`, sehingga shell biasa dan job cron sama-sama memakai WIB.
 - Anggota 1 (Dockerfile): dua dugaan kami salah saat diuji. Menghapus `cron` dari daftar paket tidak membuat `cron` hilang, karena `logrotate` ikut menariknya sebagai dependency (E02). Menghapus `DEBIAN_FRONTEND` juga tidak membuat build macet (E03). Komentar di Dockerfile sudah kami sesuaikan dengan hasil uji.
 - Anggota 1 (Dockerfile): saat uji E03 diulang, pertanyaan tzdata tidak muncul lagi di log build. Ternyata BuildKit memakai layer dari cache build sebelumnya (log hanya menulis `CACHED`), walaupun image hasil uji pertama sudah dihapus. Cache build disimpan terpisah dari image, jadi uji yang perlu membaca output build harus memakai `docker build --no-cache`. Perbandingan build E03 dengan dan tanpa cache ada di bagian E03 pada `bukti/anggota1-uji-hapus-baris.log`.
+- Anggota 3 (scheduler): `provision.sh` harus melayani tiga pemanggil: `ENTRYPOINT` saat boot, cron setiap menit, dan uji manual `bash /opt/provision/provision.sh` milik Anggota 2. Kalau tanpa argumen skrip selalu masuk mode boot, uji manual Anggota 2 akan tertahan di `tail -F` dan cron akan menumpuk proses yang tidak pernah selesai. Solusinya: mode `boot`/`run` lewat argumen, dan tanpa argumen skrip memilih `boot` hanya jika ia PID 1. Job cron tetap memanggil `run` secara eksplisit.
+- Anggota 3 (scheduler): contoh di instruction.md (`echo "* * * * * root /provision.sh"` dan `CMD service cron start && tail -f ...`) tidak cocok dengan image kami: skripnya ada di `/opt/provision/provision.sh`, dan `CMD` akan dianggap perintah pengganti oleh ENTRYPOINT Anggota 1. Jadwal cron ditulis oleh `provision.sh` sendiri saat boot, memakai path absolut dari `readlink -f "$0"`, dan penjaga container (`tail -F`) ada di akhir skrip.
+- Anggota 3 (scheduler): pada versi pertama, pesan "Sinyal stop diterima" tercetak dua kali di output. Penyebabnya, `log()` menulis ke layar lewat `tee` dan `tail -F` yang masih hidup ikut mencetak baris yang sama dari file log. Sekarang `shutdown` mematikan `tail` lebih dulu, dan pesan "VM siap" ditulis sebelum `tail` dimulai.
+- Anggota 3 (scheduler): dengan `docker run --init`, PID 1 adalah `docker-init` (tini) dan `provision.sh` hanya anaknya, sehingga deteksi "saya PID 1" gagal dan container akan keluar setelah satu kali backup. `detect_mode` sekarang juga memilih `boot` bila induknya PID 1 dan PID 1 bernama `docker-init` atau `tini`.
 - ...
 
 ## Bukti otomasi berjalan
 - Ringkasan hasil (detail lengkap di folder bukti/): ...
 - Validasi image (Anggota 1): `which cron` menghasilkan `/usr/sbin/cron`, `curl` berhasil menghubungi https://example.com (HTTP 200), `rsync` menyalin `/data` ke folder backup bertimestamp, dan daemon `cron` menjalankan job uji di menit berikutnya. Log: `bukti/anggota1-build.log`, `bukti/anggota1-validasi-image.log`, `bukti/anggota1-uji-hapus-baris.log`.
+- Scheduler: container dibiarkan berjalan tanpa perintah manual, dan cron memicu `provision.sh run` di awal setiap menit sehingga folder `/backup/backup-<timestamp>` bertambah satu per menit. Rotasi paksa `logrotate -f` menghasilkan `automation.log.1` dan pencatatan berlanjut di file baru, `flock` melewati giliran saat kunci dipegang proses lain, dan `docker stop` selesai dalam 0,3 detik dengan exit code 0. Waktu di kolom `ls -l /backup` sama semua karena `rsync -a` ikut menyalin waktu modifikasi folder `/data`; waktu backup dibaca dari nama foldernya. Container juga bisa di-restart dan cron menyala lagi seperti VM yang di-reboot. Log: `bukti/anggota3-uji-scheduler.log`, `bukti/anggota3-uji-hapus-baris.log` (dibuat oleh `bukti/anggota3-uji-scheduler.ps1`).
 
 ## Penjelasan Dockerfile dan uji hapus baris (Anggota 1)
 
@@ -74,6 +80,44 @@ Setiap uji memakai salinan Dockerfile dengan satu perubahan, dibangun sebagai im
 - `/backup` sengaja tidak dijadikan `VOLUME`. Folder yang menjadi titik mount tidak bisa dihapus dari dalam container (`rm: cannot remove '/backup': Device or resource busy`), padahal uji gagal Anggota 4 mungkin perlu menghapusnya. Di image kami, `rm -rf /backup` berhasil.
 - Zona waktu sistem sudah WIB, termasuk untuk job cron, jadi `date` di skrip langsung menghasilkan jam WIB.
 - Paket yang tersedia: `cron`, `curl`, `rsync`, `logrotate`, `ca-certificates`, `tzdata`, ditambah `ps`, `pgrep`, dan `service` bawaan ubuntu:22.04. Kalau skenario butuh paket lain, tambahkan ke daftar `apt-get install` yang sama.
+
+## Penjelasan modul scheduler dan uji hapus baris
+
+### Fungsi tiap bagian
+
+| Bagian `provision.sh` | Fungsi |
+|---|---|
+| Variabel `SCRIPT_PATH`, `CRON_FILE`, `CRON_SCHEDULE`, `ERR_LOG`, `LOGROTATE_CONF`, `LOCK_FILE` | Semua lokasi dan jadwal di satu tempat. `SCRIPT_PATH` memakai `readlink -f "$0"` agar crontab selalu berisi path absolut. `CRON_SCHEDULE` bisa diganti lewat `docker run -e`. |
+| `acquire_lock` | Membuka file kunci di file descriptor 9 lalu `flock -n`. Kalau kunci sedang dipegang backup sebelumnya, run ini dicatat `[WARN]` dan dilewati. Kunci lepas sendiri saat proses selesai. |
+| `setup_logrotate` | Menulis aturan rotasi untuk `automation.log` dan `automation-error.log`: harian atau saat lebih dari 1 MB, simpan 7 arsip, kompres arsip lama, lalu buat file kosong baru (`create`). |
+| `setup_cron` | Memeriksa `CRON_SCHEDULE` berisi 5 kolom, lalu menulis `/etc/cron.d/foodgo-backup` berisi `SHELL`, `PATH`, job backup setiap menit (`provision.sh run`), dan job logrotate setiap jam. File dibuat milik root dengan mode 0644 sesuai syarat cron. |
+| `start_cron` | Memastikan binary `cron` ada, tidak menyalakan dua kali kalau cron sudah jalan, membuang pidfile sisa `docker restart`, lalu menyalakan daemon cron. |
+| `shutdown` | Handler sinyal: mematikan `tail` dan `cron`, mencatat pesan, lalu `exit 0`. |
+| `keep_alive` | Memasang `trap shutdown TERM INT`, menjalankan `tail -n 0 -F` ke log otomasi di background, lalu `wait`. PID 1 tetap hidup selama `tail` hidup, dan `wait` membuat bash bisa langsung menjalankan trap saat sinyal datang. |
+| `boot` | Urutan saat VM menyala: logrotate, cron, nyalakan cron, backup pertama (`provision.sh run` sebagai proses terpisah agar kuncinya lepas), lalu `keep_alive`. |
+| `run_once` | Satu kali backup: ambil kunci, lalu `run_backup` milik Anggota 2. Exit code mengikuti hasil backup. |
+| `detect_mode` dan `case` di akhir | Argumen `boot`/`run` dipakai kalau ada. Tanpa argumen: `boot` jika skrip ini PID 1 (atau anak dari `docker-init`/`tini`), selain itu `run`. |
+
+### Uji hapus baris
+
+Setiap uji memakai salinan `provision.sh` dengan satu perubahan, dibangun sebagai image `foodgo-a3exp:*`, diisi dua file contoh di `/data`, lalu dibiarkan berjalan sekitar 130 detik bersama container pembanding (provision.sh asli). Perintah dan output lengkapnya ada di `bukti/anggota3-uji-hapus-baris.log`. S03 dan S04 juga sudah dicoba lebih dulu di luar Docker dengan `unshare --pid` (bash sebagai PID 1 di namespace baru), dan perilakunya sama.
+
+| Uji | Yang dihapus atau diubah | Dugaan awal | Hasil |
+|---|---|---|---|
+| S01 | `chmod 0644` diganti `chmod 0664` (file cron group-writable) | Cron tetap jalan | Dugaan meleset. Cron menolak file jadwal yang group-writable, jadi hanya ada 1 `[SUCCESS]` (backup saat boot) dan tidak ada backup dari cron. Tidak ada pesan error sama sekali, karena cron melapor ke syslog yang tidak ada di container. |
+| S01b | Baris `chmod 0644` dihapus | Cron menolak file | Dugaan meleset. File tetap bermode `-rw-r--r--` karena umask bawaan 022 sudah membuang izin tulis group/other, jadi cron tetap jalan. `chmod` dipertahankan sebagai pengaman kalau umask berbeda. |
+| S02 | `start_cron \|\| exit 1` | Tidak ada backup otomatis | `pgrep -a cron` tidak menemukan apa pun (exit 1). File jadwal ada dan container tetap hidup, tapi hanya ada 1 backup (saat boot). Kegagalan ini tidak kelihatan dari `docker ps`. |
+| S03 | `keep_alive` di fungsi `boot` | Container berhenti | Container `Exited (0)` sesaat setelah backup pertama. Saat PID 1 keluar, kernel mematikan semua proses lain di namespace, termasuk daemon cron, jadi tidak ada giliran cron sama sekali. |
+| S04 | `trap shutdown TERM INT` | `docker stop` lambat | Backup otomatis tetap jalan normal (3 `SUCCESS`). Saat dihentikan, `docker stop` butuh 3,2 detik. `docker events` menunjukkan SIGTERM dikirim pukul 21:34:02,12 dan diabaikan PID 1, lalu SIGKILL dikirim tepat 3 detik kemudian dan container mati dengan exit code 137; pesan shutdown tidak muncul di log. Dengan trap, container mati 0,2 detik setelah SIGTERM dengan exit code 0, tanpa SIGKILL. Dokumentasi Docker menyebut masa tunggu default 10 detik, tapi di Docker Desktop kami terukur 3 detik. |
+| S05 | Job cron memanggil `provision.sh boot`, bukan `run` | Proses menumpuk | Setelah dua giliran cron sudah ada 3 proses `tail` (1 dari boot + 1 per giliran cron). Setiap giliran menjalankan boot ulang yang berakhir di `tail -F` dan tidak pernah selesai, jadi jumlahnya terus naik satu per menit. |
+| S06 | Baris `SHELL=` dan `PATH=` di file cron | Job gagal karena perintah tidak ditemukan | Dugaan meleset. Backup tetap berjalan, karena PATH bawaan cron (`/usr/bin:/bin`) sudah memuat `flock`, `rsync`, dan `tail`, sedangkan `logrotate` dipanggil dengan path absolut. Baris itu tetap dipertahankan supaya job tidak bergantung pada default cron. |
+| S07 | `acquire_lock \|\| exit 0` | Backup bentrok tidak dicegah | Kunci dipegang proses lain selama uji, tapi backup tetap jalan setiap menit tanpa `[WARN]`. Di container pembanding, kondisi yang sama menghasilkan `[WARN] Backup sebelumnya masih berjalan` (bagian 5 log scheduler). |
+
+### Catatan untuk anggota lain
+
+- Anggota 4 (reporting): panggil fungsi reporting dari `run_once`, sesudah `run_backup`, memakai exit code-nya. Jangan menaruhnya di `boot`, karena `boot` hanya berjalan sekali. Kalau ingin `alert_report.txt` ikut dirotasi, tambahkan path-nya ke baris pertama blok di `setup_logrotate`.
+- Uji manual tetap `bash /opt/provision/provision.sh` (otomatis mode `run`). Untuk memaksa, pakai `provision.sh run` atau `provision.sh boot`.
+- Uji cron tidak perlu membangun ulang image untuk mengganti jadwal: `docker run -d -e CRON_SCHEDULE="*/2 * * * *" foodgo-custom-vm`.
 
 ## Log Penggunaan AI (Level 2)
 
