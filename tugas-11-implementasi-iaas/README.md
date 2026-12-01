@@ -148,3 +148,29 @@ Skenario otomasi yang diimplementasikan adalah backup otomatis terjadwal dengan 
 Pengujian manual (`bash /opt/provision/provision.sh`) dilakukan dalam dua kondisi: saat folder `/data` belum ada (memvalidasi *error handling*) dan saat `/data` berisi file (memvalidasi terbentuknya folder `/backup/backup-<timestamp>` dan log sukses).
 
 ![Bukti Eksekusi Modul Inti](bukti/bukti-modul-inti.png)
+
+### Modul Scheduler (provision.sh)
+ 
+#### 1. Alur kerja
+ 
+`provision.sh` punya dua mode. Mode dipilih dari argumen; tanpa argumen, skrip memakai mode `boot` kalau ia PID 1 (dijalankan `ENTRYPOINT`) dan mode `run` kalau dipanggil dari shell, sehingga uji manual `bash /opt/provision/provision.sh` milik Anggota 2 tetap hanya menjalankan satu kali backup.
+ 
+```
+docker run  -->  ENTRYPOINT  -->  provision.sh (PID 1, mode boot)
+                                    1. setup_logrotate  tulis /etc/logrotate.d/foodgo-automation
+                                    2. setup_cron       tulis /etc/cron.d/foodgo-backup (chmod 0644)
+                                    3. start_cron       nyalakan daemon cron
+                                    4. provision.sh run backup pertama saat VM menyala
+                                    5. keep_alive       trap SIGTERM, tail -F log, wait
+                                          |
+cron, setiap menit  -->  provision.sh run  -->  acquire_lock (flock)  -->  run_backup
+cron, setiap jam    -->  logrotate /etc/logrotate.d/foodgo-automation
+docker stop (SIGTERM) -->  shutdown: matikan tail dan cron, exit 0
+```
+ 
+- **Jadwal:** `* * * * *` (setiap menit) supaya mudah dibuktikan; bisa diganti lewat `-e CRON_SCHEDULE=...` tanpa build ulang. Format yang salah ditolak saat boot.
+- **Log rotation:** `/var/log/automation.log` dan `/var/log/automation-error.log` dirotasi harian atau saat melewati 1 MB, disimpan 7 arsip, dan arsip lama dikompres gzip. Karena container tidak punya `logrotate.timer` dari systemd, logrotate dipicu cron setiap jam.
+- **Pengaman tumpang tindih:** kalau backup menit sebelumnya belum selesai (misalnya `/data` sangat besar), `flock` membuat giliran berikutnya dilewati dengan catatan `[WARN]`, bukan berjalan bersamaan.
+#### 2. Bukti
+ 
+`bukti/anggota3-uji-scheduler.log` mencatat container yang dibiarkan berjalan tanpa perintah manual: cron memicu backup di awal setiap menit, folder `backup-<timestamp>` bertambah, rotasi log tidak memutus pencatatan, `flock` melewati giliran yang bentrok, dan `docker stop` selesai rapi. Log ini dibuat oleh `bukti/anggota3-uji-scheduler.ps1`.
