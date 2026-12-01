@@ -22,7 +22,10 @@ function Judul([string]$t) { Say ''; Say ('-' * 67); Say "## $t"; Say ('-' * 67)
 function D {
     $a = $args
     Say ('$ docker ' + ($a -join ' '))
-    $out = & docker @a 2>&1 | ForEach-Object { "$_" }
+    $out = & docker @a 2>&1 | ForEach-Object {
+        $l = "$_"
+        if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l }
+    }
     $code = $LASTEXITCODE
     foreach ($l in $out) { Say "    $l" }
     Say "[exit code: $code]"
@@ -31,11 +34,15 @@ function D {
 function Q { $a = $args; ((& docker @a 2>&1 | ForEach-Object { "$_" }) -join "`n").Trim() }
 function Tunggu([int]$s, [string]$alasan) { Say "... menunggu $s detik ($alasan)"; Start-Sleep -Seconds $s }
 function StopDanUkur([string]$nama) {
+    $t0 = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 1
     $sw = [Diagnostics.Stopwatch]::StartNew()
     & docker stop $nama 2>&1 | Out-Null
     $sw.Stop()
     Say ('$ docker stop ' + $nama + '   -> selesai dalam ' + [math]::Round($sw.Elapsed.TotalSeconds, 1) + ' detik')
     Say ('    ExitCode container: ' + (Q inspect -f '{{.State.ExitCode}}' $nama))
+    $t1 = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 1
+    Say 'Sinyal yang dikirim docker (event kill, signal=15 SIGTERM / 9 SIGKILL) dan waktu container mati:'
+    D events --since $t0 --until $t1 --filter "container=$nama" --filter event=kill --filter event=die
 }
 
 # Data contoh untuk /data, disalin sebelum container start agar backup saat boot juga berisi file
@@ -67,7 +74,7 @@ D build -q -t foodgo-custom-vm .
 # supaya waktu tunggu cron cukup sekali.
 $Exp = [ordered]@{
     'S01'  = @{ Ket = "chmod 0644 diganti chmod 0664 (cron.d jadi group-writable)"; Pola = '(?m)^    chmod 0644 "\$CRON_FILE"'; Ganti = '    chmod 0664 "$$CRON_FILE"' }
-    'S01b' = @{ Ket = "baris chmod 0644 \$CRON_FILE dihapus";                       Pola = '(?m)^    chmod 0644 "\$CRON_FILE"'; Ganti = '' }
+    'S01b' = @{ Ket = 'baris chmod 0644 $CRON_FILE dihapus';                        Pola = '(?m)^    chmod 0644 "\$CRON_FILE"'; Ganti = '' }
     'S02'  = @{ Ket = "baris 'start_cron || exit 1' dihapus";                        Pola = '(?m)^    start_cron \|\| exit 1\r?$'; Ganti = '' }
     'S03'  = @{ Ket = "baris 'keep_alive' di fungsi boot dihapus";                   Pola = '(?m)^    keep_alive\r?$'; Ganti = '' }
     'S04'  = @{ Ket = "baris 'trap shutdown TERM INT' dihapus";                      Pola = '(?m)^    trap shutdown TERM INT\r?$'; Ganti = '' }
@@ -98,7 +105,7 @@ foreach ($k in $Exp.Keys) { BuatContainer ('a3-' + $k.ToLower()) ('foodgo-a3exp:
 Start-Sleep -Seconds 3
 Say ('Container start: ' + (Get-Date -Format 'HH:mm:ss'))
 D logs foodgo-a3
-D exec foodgo-a3 ps -o pid,ppid,user,args -e
+D exec foodgo-a3 ps -o 'pid,ppid,user,args' -e
 D exec foodgo-a3 ls -l /etc/cron.d/foodgo-backup
 D exec foodgo-a3 cat /etc/cron.d/foodgo-backup
 D exec foodgo-a3 cat /etc/logrotate.d/foodgo-automation
@@ -132,7 +139,7 @@ foreach ($k in $Exp.Keys) {
         'S02'  { D exec $c pgrep -a cron; D exec $c grep -c SUCCESS /var/log/automation.log; D exec $c ls /backup }
         'S03'  { D logs $c }
         'S04'  { D exec $c grep -c SUCCESS /var/log/automation.log }
-        'S05'  { D exec $c pgrep -c -x tail; D exec $c ps -o pid,ppid,args -e }
+        'S05'  { D exec $c pgrep -c -x tail; D exec $c ps -o 'pid,ppid,args' -e }
         'S06'  { D exec $c cat /etc/cron.d/foodgo-backup; D exec $c grep -c SUCCESS /var/log/automation.log }
         'S07'  { D exec $c pgrep -a flock; D exec $c grep -c WARN /var/log/automation.log; D exec $c grep -c SUCCESS /var/log/automation.log }
     }
@@ -158,9 +165,9 @@ D exec foodgo-a3 grep WARN /var/log/automation.log
 # ---------------------------------------------------------------------------
 Judul '6. Container vs VM: proses dan kernel'
 Say 'Proses dilihat dari DALAM container (PID namespace sendiri):'
-D exec foodgo-a3 ps -o pid,ppid,args -e
+D exec foodgo-a3 ps -o 'pid,ppid,args' -e
 Say 'Proses yang sama dilihat dari HOST (PID asli di kernel host):'
-D top foodgo-a3 -o pid,ppid,args
+D top foodgo-a3 -o 'pid,ppid,args'
 Say 'Kernel di dalam container vs kernel milik Docker host:'
 D exec foodgo-a3 uname -r
 D info --format '{{.KernelVersion}} / {{.OperatingSystem}}'
