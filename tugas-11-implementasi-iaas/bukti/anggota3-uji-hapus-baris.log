@@ -1,0 +1,175 @@
+﻿Eksperimen hapus/ubah baris provision.sh - Anggota 3
+Waktu cek: 2026-12-01 21:31:42 (semua container sudah berjalan sekitar 130 detik)
+Setiap eksperimen memakai salinan provision.sh dengan satu perubahan. /data berisi 2 file contoh.
+Pembanding: container foodgo-a3 (provision.sh asli), lihat anggota3-uji-scheduler.log bagian 3.
+Jumlah SUCCESS di container asli: 3
+
+-------------------------------------------------------------------
+## S01 - chmod 0644 diganti chmod 0664 (cron.d jadi group-writable)
+-------------------------------------------------------------------
+Perubahan (< asli, > eksperimen):
+    >     chmod 0664 "$CRON_FILE"
+    <     chmod 0644 "$CRON_FILE"
+$ docker ps -a --filter name=^a3-s01$ --format {{.Status}}
+    Up 2 minutes
+[exit code: 0]
+$ docker exec a3-s01 ls -l /etc/cron.d/foodgo-backup
+    -rw-rw-r-- 1 root root 328 Dec  1 21:29 /etc/cron.d/foodgo-backup
+[exit code: 0]
+$ docker exec a3-s01 grep -c SUCCESS /var/log/automation.log
+    1
+[exit code: 0]
+$ docker exec a3-s01 ls /backup
+    backup-20261201-212925
+[exit code: 0]
+
+-------------------------------------------------------------------
+## S01b - baris chmod 0644 $CRON_FILE dihapus
+-------------------------------------------------------------------
+Perubahan (< asli, > eksperimen):
+    > 
+    <     chmod 0644 "$CRON_FILE"
+$ docker ps -a --filter name=^a3-s01b$ --format {{.Status}}
+    Up 2 minutes
+[exit code: 0]
+$ docker exec a3-s01b ls -l /etc/cron.d/foodgo-backup
+    -rw-r--r-- 1 root root 328 Dec  1 21:29 /etc/cron.d/foodgo-backup
+[exit code: 0]
+$ docker exec a3-s01b grep -c SUCCESS /var/log/automation.log
+    3
+[exit code: 0]
+
+-------------------------------------------------------------------
+## S02 - baris 'start_cron || exit 1' dihapus
+-------------------------------------------------------------------
+Perubahan (< asli, > eksperimen):
+    > 
+    <     start_cron || exit 1
+$ docker ps -a --filter name=^a3-s02$ --format {{.Status}}
+    Up 2 minutes
+[exit code: 0]
+$ docker exec a3-s02 pgrep -a cron
+[exit code: 1]
+$ docker exec a3-s02 grep -c SUCCESS /var/log/automation.log
+    1
+[exit code: 0]
+$ docker exec a3-s02 ls /backup
+    backup-20261201-212926
+[exit code: 0]
+
+-------------------------------------------------------------------
+## S03 - baris 'keep_alive' di fungsi boot dihapus
+-------------------------------------------------------------------
+Perubahan (< asli, > eksperimen):
+    > 
+    <     keep_alive
+$ docker ps -a --filter name=^a3-s03$ --format {{.Status}}
+    Exited (0) 2 minutes ago
+[exit code: 0]
+$ docker logs a3-s03
+    2026-12-01 21:29:27 - [INFO] ===== Boot VM: provisioning dimulai (PID 1) =====
+    2026-12-01 21:29:27 - [INFO] Konfigurasi logrotate ditulis ke /etc/logrotate.d/foodgo-automation (harian atau >1 MB, simpan 7 arsip)
+    2026-12-01 21:29:27 - [INFO] Jadwal cron ditulis ke /etc/cron.d/foodgo-backup: backup '* * * * *', logrotate tiap jam
+    2026-12-01 21:29:27 - [INFO] Daemon cron aktif (PID 28).
+    2026-12-01 21:29:27 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261201-212927
+    2026-12-01 21:29:27 - [SUCCESS] Backup dengan rsync berhasil disimpan di /backup/backup-20261201-212927
+[exit code: 0]
+
+-------------------------------------------------------------------
+## S04 - baris 'trap shutdown TERM INT' dihapus
+-------------------------------------------------------------------
+Perubahan (< asli, > eksperimen):
+    > 
+    <     trap shutdown TERM INT
+$ docker ps -a --filter name=^a3-s04$ --format {{.Status}}
+    Up 2 minutes
+[exit code: 0]
+$ docker exec a3-s04 grep -c SUCCESS /var/log/automation.log
+    3
+[exit code: 0]
+
+-------------------------------------------------------------------
+## S05 - job cron memanggil 'provision.sh boot' (bukan 'run')
+-------------------------------------------------------------------
+Perubahan (< asli, > eksperimen):
+    > ${CRON_SCHEDULE} root ${SCRIPT_PATH} boot >/dev/null 2>>${ERR_LOG}
+    < ${CRON_SCHEDULE} root ${SCRIPT_PATH} run >/dev/null 2>>${ERR_LOG}
+$ docker ps -a --filter name=^a3-s05$ --format {{.Status}}
+    Up 2 minutes
+[exit code: 0]
+$ docker exec a3-s05 pgrep -c -x tail
+    3
+[exit code: 0]
+$ docker exec a3-s05 ps -o pid,ppid,args -e
+        PID    PPID COMMAND
+          1       0 /bin/bash /opt/provision/provision.sh
+         28       1 cron
+         53       1 tail -n 0 -F /var/log/automation.log
+         54      28 CRON
+         55      54 /bin/bash -c /opt/provision/provision.sh boot >/dev/null 2>>/var/log/automation-error.log
+         56      55 /bin/bash /opt/provision/provision.sh boot
+         99      56 tail -n 0 -F /var/log/automation.log
+        100      28 CRON
+        101     100 /bin/bash -c /opt/provision/provision.sh boot >/dev/null 2>>/var/log/automation-error.log
+        102     101 /bin/bash /opt/provision/provision.sh boot
+        145     102 tail -n 0 -F /var/log/automation.log
+        152       0 ps -o pid,ppid,args -e
+[exit code: 0]
+
+-------------------------------------------------------------------
+## S06 - baris SHELL= dan PATH= di file cron dihapus
+-------------------------------------------------------------------
+Perubahan (< asli, > eksperimen):
+    > 
+    > 
+    < SHELL=/bin/bash
+    < PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+$ docker ps -a --filter name=^a3-s06$ --format {{.Status}}
+    Up 2 minutes
+[exit code: 0]
+$ docker exec a3-s06 cat /etc/cron.d/foodgo-backup
+    
+    
+    # menit jam tgl bln hari  user  perintah
+    * * * * * root /opt/provision/provision.sh run >/dev/null 2>>/var/log/automation-error.log
+    0 * * * * root /usr/sbin/logrotate /etc/logrotate.d/foodgo-automation >/dev/null 2>>/var/log/automation-error.log
+[exit code: 0]
+$ docker exec a3-s06 grep -c SUCCESS /var/log/automation.log
+    3
+[exit code: 0]
+
+-------------------------------------------------------------------
+## S07 - baris 'acquire_lock || exit 0' dihapus
+-------------------------------------------------------------------
+Perubahan (< asli, > eksperimen):
+    > 
+    <     acquire_lock || exit 0
+$ docker ps -a --filter name=^a3-s07$ --format {{.Status}}
+    Up 2 minutes
+[exit code: 0]
+$ docker exec a3-s07 pgrep -a flock
+    46 flock /run/foodgo-backup.lock sleep 600
+[exit code: 0]
+$ docker exec a3-s07 grep -c WARN /var/log/automation.log
+    0
+[exit code: 1]
+$ docker exec a3-s07 grep -c SUCCESS /var/log/automation.log
+    3
+[exit code: 0]
+
+-------------------------------------------------------------------
+## S04 (lanjutan) - docker stop pada container tanpa trap
+-------------------------------------------------------------------
+Pembanding dengan trap: anggota3-uji-scheduler.log bagian 9.
+$ docker stop a3-s04   -> selesai dalam 3.2 detik
+    ExitCode container: 137
+Sinyal yang dikirim docker (event kill, signal=15 SIGTERM / 9 SIGKILL) dan waktu container mati:
+$ docker events --since 1796135641 --until 1796135646 --filter container=a3-s04 --filter event=kill --filter event=die
+    2026-12-01T21:34:02.115768337+07:00 container kill 99e9871b32ac801c14c7f4c6e6f19b9022f8f39ca7ab6533317df19b7419e692 (desktop.docker.io/ports.scheme=v2, image=foodgo-a3exp:s04, name=a3-s04, org.opencontainers.image.description=Simulasi VM Linux kustom (IaaS) untuk skrip otomasi FoodGo, org.opencontainers.image.title=foodgo-custom-vm, org.opencontainers.image.version=22.04, signal=15)
+    2026-12-01T21:34:05.126913545+07:00 container kill 99e9871b32ac801c14c7f4c6e6f19b9022f8f39ca7ab6533317df19b7419e692 (desktop.docker.io/ports.scheme=v2, image=foodgo-a3exp:s04, name=a3-s04, org.opencontainers.image.description=Simulasi VM Linux kustom (IaaS) untuk skrip otomasi FoodGo, org.opencontainers.image.title=foodgo-custom-vm, org.opencontainers.image.version=22.04, signal=9)
+    2026-12-01T21:34:05.310177576+07:00 container die 99e9871b32ac801c14c7f4c6e6f19b9022f8f39ca7ab6533317df19b7419e692 (desktop.docker.io/ports.scheme=v2, execDuration=277, exitCode=137, image=foodgo-a3exp:s04, name=a3-s04, org.opencontainers.image.description=Simulasi VM Linux kustom (IaaS) untuk skrip otomasi FoodGo, org.opencontainers.image.title=foodgo-custom-vm, org.opencontainers.image.version=22.04)
+[exit code: 0]
+$ docker logs --tail 2 a3-s04
+    2026-12-01 21:34:01 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261201-213401
+    2026-12-01 21:34:01 - [SUCCESS] Backup dengan rsync berhasil disimpan di /backup/backup-20261201-213401
+[exit code: 0]

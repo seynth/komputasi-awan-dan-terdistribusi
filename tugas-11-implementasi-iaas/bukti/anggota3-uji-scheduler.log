@@ -1,0 +1,251 @@
+﻿Uji Modul Scheduler provision.sh - Anggota 3
+Waktu mulai (host): 2026-12-01 21:29:13
+Docker: client 29.8.1, server 29.8.1
+
+-------------------------------------------------------------------
+## 1. Build image
+-------------------------------------------------------------------
+$ docker build -q -t foodgo-custom-vm .
+    sha256:00f3fad226f20b9f98e91a297bd283cc5afb447b3fc784f3abacbe8711f2b4f6
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 2. Boot container (tanpa argumen -> provision.sh boot sebagai PID 1)
+-------------------------------------------------------------------
+Container start: 21:29:32
+$ docker logs foodgo-a3
+    2026-12-01 21:29:25 - [INFO] ===== Boot VM: provisioning dimulai (PID 1) =====
+    2026-12-01 21:29:25 - [INFO] Konfigurasi logrotate ditulis ke /etc/logrotate.d/foodgo-automation (harian atau >1 MB, simpan 7 arsip)
+    2026-12-01 21:29:25 - [INFO] Jadwal cron ditulis ke /etc/cron.d/foodgo-backup: backup '* * * * *', logrotate tiap jam
+    2026-12-01 21:29:25 - [INFO] Daemon cron aktif (PID 28).
+    2026-12-01 21:29:25 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261201-212925
+    2026-12-01 21:29:25 - [SUCCESS] Backup dengan rsync berhasil disimpan di /backup/backup-20261201-212925
+    2026-12-01 21:29:25 - [INFO] VM siap. Menunggu jadwal cron berikutnya (log diteruskan ke docker logs).
+[exit code: 0]
+$ docker exec foodgo-a3 ps -o pid,ppid,user,args -e
+        PID    PPID USER     COMMAND
+          1       0 root     /bin/bash /opt/provision/provision.sh
+         28       1 root     cron
+         53       1 root     tail -n 0 -F /var/log/automation.log
+         54       0 root     ps -o pid,ppid,user,args -e
+[exit code: 0]
+$ docker exec foodgo-a3 ls -l /etc/cron.d/foodgo-backup
+    -rw-r--r-- 1 root root 328 Dec  1 21:29 /etc/cron.d/foodgo-backup
+[exit code: 0]
+$ docker exec foodgo-a3 cat /etc/cron.d/foodgo-backup
+    SHELL=/bin/bash
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    # menit jam tgl bln hari  user  perintah
+    * * * * * root /opt/provision/provision.sh run >/dev/null 2>>/var/log/automation-error.log
+    0 * * * * root /usr/sbin/logrotate /etc/logrotate.d/foodgo-automation >/dev/null 2>>/var/log/automation-error.log
+[exit code: 0]
+$ docker exec foodgo-a3 cat /etc/logrotate.d/foodgo-automation
+    /var/log/automation.log /var/log/automation-error.log {
+        su root root
+        daily
+        maxsize 1M
+        rotate 7
+        missingok
+        notifempty
+        compress
+        delaycompress
+        create 0644 root root
+    }
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 3. Cron memicu backup otomatis tanpa trigger manual
+-------------------------------------------------------------------
+... menunggu 130 detik (minimal dua kali giliran cron)
+Waktu cek: 21:31:42
+$ docker logs foodgo-a3
+    2026-12-01 21:29:25 - [INFO] ===== Boot VM: provisioning dimulai (PID 1) =====
+    2026-12-01 21:29:25 - [INFO] Konfigurasi logrotate ditulis ke /etc/logrotate.d/foodgo-automation (harian atau >1 MB, simpan 7 arsip)
+    2026-12-01 21:29:25 - [INFO] Jadwal cron ditulis ke /etc/cron.d/foodgo-backup: backup '* * * * *', logrotate tiap jam
+    2026-12-01 21:29:25 - [INFO] Daemon cron aktif (PID 28).
+    2026-12-01 21:29:25 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261201-212925
+    2026-12-01 21:29:25 - [SUCCESS] Backup dengan rsync berhasil disimpan di /backup/backup-20261201-212925
+    2026-12-01 21:29:25 - [INFO] VM siap. Menunggu jadwal cron berikutnya (log diteruskan ke docker logs).
+    2026-12-01 21:30:01 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261201-213001
+    2026-12-01 21:30:01 - [SUCCESS] Backup dengan rsync berhasil disimpan di /backup/backup-20261201-213001
+    2026-12-01 21:31:01 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261201-213101
+    2026-12-01 21:31:01 - [SUCCESS] Backup dengan rsync berhasil disimpan di /backup/backup-20261201-213101
+[exit code: 0]
+$ docker exec foodgo-a3 ls -l /backup
+    total 12
+    drwxr-xr-x 2 foodgo foodgo 4096 Dec  1 21:29 backup-20261201-212925
+    drwxr-xr-x 2 foodgo foodgo 4096 Dec  1 21:29 backup-20261201-213001
+    drwxr-xr-x 2 foodgo foodgo 4096 Dec  1 21:29 backup-20261201-213101
+[exit code: 0]
+$ docker exec foodgo-a3 grep -c SUCCESS /var/log/automation.log
+    3
+[exit code: 0]
+$ docker exec foodgo-a3 cat /var/log/automation-error.log
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 4. Log rotation (logrotate dipaksa), lalu cron tetap menulis ke log baru
+-------------------------------------------------------------------
+$ docker exec foodgo-a3 logrotate -f -v /etc/logrotate.d/foodgo-automation
+    reading config file /etc/logrotate.d/foodgo-automation
+    Creating stub state file: /var/lib/logrotate/status
+    Reading state from file: /var/lib/logrotate/status
+    Allocating hash table for state file, size 64 entries
+    
+    Handling 1 logs
+    
+    rotating pattern: /var/log/automation.log /var/log/automation-error.log  forced from command line (7 rotations)
+    empty log files are not rotated, log files >= 1048576 are rotated earlier, old logs are removed
+    considering log /var/log/automation.log
+    Creating new state
+      Now: 2026-12-01 21:31
+      Last rotated at 2026-12-01 21:00
+      log needs rotating
+    considering log /var/log/automation-error.log
+    Creating new state
+      Now: 2026-12-01 21:31
+      Last rotated at 2026-12-01 21:00
+      log does not need rotating (log is empty)
+    rotating log /var/log/automation.log, log->rotateCount is 7
+    dateext suffix '-20261201'
+    glob pattern '-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+    previous log /var/log/automation.log.1 does not exist
+    renaming /var/log/automation.log.7.gz to /var/log/automation.log.8.gz (rotatecount 7, logstart 1, i 7), 
+    old log /var/log/automation.log.7.gz does not exist
+    renaming /var/log/automation.log.6.gz to /var/log/automation.log.7.gz (rotatecount 7, logstart 1, i 6), 
+    old log /var/log/automation.log.6.gz does not exist
+    renaming /var/log/automation.log.5.gz to /var/log/automation.log.6.gz (rotatecount 7, logstart 1, i 5), 
+    old log /var/log/automation.log.5.gz does not exist
+    renaming /var/log/automation.log.4.gz to /var/log/automation.log.5.gz (rotatecount 7, logstart 1, i 4), 
+    old log /var/log/automation.log.4.gz does not exist
+    renaming /var/log/automation.log.3.gz to /var/log/automation.log.4.gz (rotatecount 7, logstart 1, i 3), 
+    old log /var/log/automation.log.3.gz does not exist
+    renaming /var/log/automation.log.2.gz to /var/log/automation.log.3.gz (rotatecount 7, logstart 1, i 2), 
+    old log /var/log/automation.log.2.gz does not exist
+    renaming /var/log/automation.log.1.gz to /var/log/automation.log.2.gz (rotatecount 7, logstart 1, i 1), 
+    old log /var/log/automation.log.1.gz does not exist
+    renaming /var/log/automation.log.0.gz to /var/log/automation.log.1.gz (rotatecount 7, logstart 1, i 0), 
+    old log /var/log/automation.log.0.gz does not exist
+    log /var/log/automation.log.8.gz doesn't exist -- won't try to dispose of it
+    renaming /var/log/automation.log to /var/log/automation.log.1
+    creating new /var/log/automation.log mode = 0644 uid = 0 gid = 0
+[exit code: 0]
+$ docker exec foodgo-a3 ls -l /var/log
+    total 600
+    -rw-r--r-- 1 root root   4860 Nov 14 21:11 alternatives.log
+    drwxr-xr-x 1 root root   4096 Dec  1 20:34 apt
+    -rw-r--r-- 1 root root      0 Dec  1 21:30 automation-error.log
+    -rw-r--r-- 1 root root      0 Dec  1 21:31 automation.log
+    -rw-r--r-- 1 root root   1090 Dec  1 21:31 automation.log.1
+    -rw-r--r-- 1 root root  64549 Nov 14 21:04 bootstrap.log
+    -rw-rw---- 1 root utmp      0 Nov 14 21:04 btmp
+    -rw-r--r-- 1 root root 203073 Dec  1 20:34 dpkg.log
+    -rw-r--r-- 1 root root  32032 Dec  1 20:34 faillog
+    -rw-rw-r-- 1 root utmp 292292 Dec  1 20:34 lastlog
+    -rw-rw-r-- 1 root utmp      0 Nov 14 21:04 wtmp
+[exit code: 0]
+... menunggu 65 detik (satu giliran cron setelah rotasi)
+$ docker exec foodgo-a3 cat /var/log/automation.log
+    2026-12-01 21:32:01 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261201-213201
+    2026-12-01 21:32:01 - [SUCCESS] Backup dengan rsync berhasil disimpan di /backup/backup-20261201-213201
+[exit code: 0]
+docker logs tetap mengikuti file baru (tail -F):
+$ docker logs --tail 3 foodgo-a3
+    tail: '/var/log/automation.log' has been replaced;  following new file
+    2026-12-01 21:32:01 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261201-213201
+    2026-12-01 21:32:01 - [SUCCESS] Backup dengan rsync berhasil disimpan di /backup/backup-20261201-213201
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 5. Kunci flock: run dilewati saat backup sebelumnya masih berjalan
+-------------------------------------------------------------------
+Simulasi backup lama: kunci dipegang proses lain selama 70 detik.
+$ docker exec -d foodgo-a3 flock /run/foodgo-backup.lock sleep 70
+[exit code: 0]
+... menunggu 65 detik (giliran cron saat kunci masih dipegang)
+$ docker exec foodgo-a3 grep WARN /var/log/automation.log
+    2026-12-01 21:33:01 - [WARN] Backup sebelumnya masih berjalan. Run ini dilewati.
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 6. Container vs VM: proses dan kernel
+-------------------------------------------------------------------
+Proses dilihat dari DALAM container (PID namespace sendiri):
+$ docker exec foodgo-a3 ps -o pid,ppid,args -e
+        PID    PPID COMMAND
+          1       0 /bin/bash /opt/provision/provision.sh
+         28       1 cron
+         53       1 tail -n 0 -F /var/log/automation.log
+        177       0 flock /run/foodgo-backup.lock sleep 70
+        183     177 sleep 70
+        200       0 ps -o pid,ppid,args -e
+[exit code: 0]
+Proses yang sama dilihat dari HOST (PID asli di kernel host):
+$ docker top foodgo-a3 -o pid,ppid,args
+    PID                 PPID                COMMAND
+    569                 545                 /bin/bash /opt/provision/provision.sh
+    603                 569                 cron
+    628                 569                 tail -n 0 -F /var/log/automation.log
+    2350                545                 flock /run/foodgo-backup.lock sleep 70
+    2356                2350                sleep 70
+[exit code: 0]
+Kernel di dalam container vs kernel milik Docker host:
+$ docker exec foodgo-a3 uname -r
+    6.18.58.1-microsoft-standard-WSL2
+[exit code: 0]
+$ docker info --format {{.KernelVersion}} / {{.OperatingSystem}}
+    6.18.58.1-microsoft-standard-WSL2 / Docker Desktop (containerized)
+[exit code: 0]
+$ docker exec foodgo-a3 grep PRETTY_NAME /etc/os-release
+    PRETTY_NAME="Ubuntu 22.04.5 LTS"
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 7. Overhead: waktu start dan pemakaian memori
+-------------------------------------------------------------------
+$ docker run --rm foodgo-custom-vm true   -> 0.36 detik (buat container, jalankan, hapus)
+$ docker stats --no-stream --format {{.Name}}  CPU {{.CPUPerc}}  MEM {{.MemUsage}}  PIDS {{.PIDs}} foodgo-a3
+    foodgo-a3  CPU 0.01%  MEM 10.1MiB / 23.05GiB  PIDS 5
+[exit code: 0]
+$ docker images foodgo-custom-vm
+    IMAGE                     ID             DISK USAGE   CONTENT SIZE   EXTRA
+    foodgo-custom-vm:latest   00f3fad226f2        139MB           34MB   U    
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 8. docker restart: provisioning ulang seperti VM di-reboot
+-------------------------------------------------------------------
+$ docker restart foodgo-a3
+    foodgo-a3
+[exit code: 0]
+$ docker logs --tail 9 foodgo-a3
+    2026-12-01 21:33:01 - [WARN] Backup sebelumnya masih berjalan. Run ini dilewati.
+    2026-12-01 21:33:58 - [INFO] Sinyal stop diterima. Mematikan cron dan menutup VM.
+    2026-12-01 21:33:58 - [INFO] ===== Boot VM: provisioning dimulai (PID 1) =====
+    2026-12-01 21:33:58 - [INFO] Konfigurasi logrotate ditulis ke /etc/logrotate.d/foodgo-automation (harian atau >1 MB, simpan 7 arsip)
+    2026-12-01 21:33:58 - [INFO] Jadwal cron ditulis ke /etc/cron.d/foodgo-backup: backup '* * * * *', logrotate tiap jam
+    2026-12-01 21:33:58 - [INFO] Daemon cron aktif (PID 28).
+    2026-12-01 21:33:58 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261201-213358
+    2026-12-01 21:33:58 - [SUCCESS] Backup dengan rsync berhasil disimpan di /backup/backup-20261201-213358
+    2026-12-01 21:33:58 - [INFO] VM siap. Menunggu jadwal cron berikutnya (log diteruskan ke docker logs).
+[exit code: 0]
+$ docker exec foodgo-a3 pgrep -a cron
+    28 cron
+[exit code: 0]
+
+-------------------------------------------------------------------
+## 9. docker stop: PID 1 menangani SIGTERM lewat trap
+-------------------------------------------------------------------
+$ docker stop foodgo-a3   -> selesai dalam 0.3 detik
+    ExitCode container: 0
+Sinyal yang dikirim docker (event kill, signal=15 SIGTERM / 9 SIGKILL) dan waktu container mati:
+$ docker events --since 1796135640 --until 1796135642 --filter container=foodgo-a3 --filter event=kill --filter event=die
+    2026-12-01T21:34:01.542281261+07:00 container kill 58d4a37780a4f788e52c36506aa7f0c7c14c6d6c1ee18b7426b25eff3caa1e3a (desktop.docker.io/ports.scheme=v2, image=foodgo-custom-vm, name=foodgo-a3, org.opencontainers.image.description=Simulasi VM Linux kustom (IaaS) untuk skrip otomasi FoodGo, org.opencontainers.image.title=foodgo-custom-vm, org.opencontainers.image.version=22.04, signal=15)
+    2026-12-01T21:34:01.746148002+07:00 container die 58d4a37780a4f788e52c36506aa7f0c7c14c6d6c1ee18b7426b25eff3caa1e3a (desktop.docker.io/ports.scheme=v2, execDuration=3, exitCode=0, image=foodgo-custom-vm, name=foodgo-a3, org.opencontainers.image.description=Simulasi VM Linux kustom (IaaS) untuk skrip otomasi FoodGo, org.opencontainers.image.title=foodgo-custom-vm, org.opencontainers.image.version=22.04)
+[exit code: 0]
+$ docker logs --tail 2 foodgo-a3
+    2026-12-01 21:34:01 - [SUCCESS] Backup dengan rsync berhasil disimpan di /backup/backup-20261201-213401
+    2026-12-01 21:34:01 - [INFO] Sinyal stop diterima. Mematikan cron dan menutup VM.
+[exit code: 0]
+
+Waktu selesai: 2026-12-01 21:34:07

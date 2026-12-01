@@ -27,6 +27,7 @@ function D {
         if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l }
     }
     $code = $LASTEXITCODE
+    $script:LastCode = $code
     foreach ($l in $out) { Say "    $l" }
     Say "[exit code: $code]"
 }
@@ -67,7 +68,15 @@ Say ('Docker: ' + (Q version --format 'client {{.Client.Version}}, server {{.Ser
 
 # ---------------------------------------------------------------------------
 Judul '1. Build image'
-D build -q -t foodgo-custom-vm .
+# Docker Desktop di Windows kadang mengunci file context sesaat ("being used by another
+# process"), jadi build dicoba sampai 3 kali. Kalau tetap gagal, uji dihentikan supaya
+# hasilnya tidak diam-diam memakai image lama.
+for ($i = 1; $i -le 3; $i++) {
+    D build -q -t foodgo-custom-vm .
+    if ($script:LastCode -eq 0) { break }
+    if ($i -lt 3) { Say "... build gagal, dicoba lagi dalam 5 detik (percobaan $($i + 1) dari 3)"; Start-Sleep -Seconds 5 }
+}
+if ($script:LastCode -ne 0) { throw 'Build image foodgo-custom-vm gagal. Uji dihentikan agar tidak memakai image lama.' }
 
 # ---------------------------------------------------------------------------
 # Siapkan image eksperimen (satu perubahan per image) dan jalankan bersamaan,
