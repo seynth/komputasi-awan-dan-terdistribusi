@@ -1,0 +1,37 @@
+﻿=== PENGUJIAN MODUL REPORTING & ALERTING (ANGGOTA 4) ===
+Waktu Uji: 2026-12-02 15:47:57
+
+--- [1] Kondisi Default Saat Boot & Cron Awal (/data kosong) ---
+2026-12-02 15:45:15 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 1x)
+2026-12-02 15:46:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 2x)
+2026-12-02 15:47:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 3x)
+2026-12-02 15:47:01 [CRITICAL] Backup gagal 3x berturut-turut! Perlu pengecekan segera.
+
+--- [2] Skenario Gagal: Folder /data Dihapus (Eskalasi -> CRITICAL) ---
+2026-12-02 15:47:57 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261202-154757
+2026-12-02 15:47:57 - [ERROR] Folder sumber /data tidak ditemukan. Backup dibatalkan.
+2026-12-02 15:45:15 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 1x)
+2026-12-02 15:46:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 2x)
+2026-12-02 15:47:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 3x)
+2026-12-02 15:47:01 [CRITICAL] Backup gagal 3x berturut-turut! Perlu pengecekan segera.
+2026-12-02 15:47:57 [ALERT] Backup Gagal: Folder sumber /data tidak ditemukan (gagal berturut-turut: 4x)
+2026-12-02 15:47:57 [CRITICAL] Backup gagal 4x berturut-turut! Perlu pengecekan segera.
+
+--- [3] Skenario Gagal: Simulasi Disk Penuh di /backup (tmpfs 4 KB) ---
+2026-12-02 15:47:59 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261202-154759
+2026-12-02 15:47:59 - [ERROR] Proses rsync gagal saat menyalin ke /backup/backup-20261202-154759
+2026-12-02 15:47:59 [ALERT] Backup Gagal: Proses rsync gagal saat menyalin ke /backup/backup-20261202-154759 (gagal berturut-turut: 1x)
+
+--- [4] Skenario Pemulihan (Recovery) & Ringkasan Status ---
+2026-12-02 15:47:59 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261202-154759
+2026-12-02 15:48:00 - [SUCCESS] Backup dengan rsync berhasil disimpan di /backup/backup-20261202-154759
+=== RINGKASAN STATUS BACKUP FOODGO ===
+Status Terakhir    : SUKSES
+Total Backup Sukses: 1
+Total Error/Warn   : 4
+Log Alert Terakhir :
+2026-12-02 15:47:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 3x)
+2026-12-02 15:47:01 [CRITICAL] Backup gagal 3x berturut-turut! Perlu pengecekan segera.
+2026-12-02 15:47:57 [ALERT] Backup Gagal: Folder sumber /data tidak ditemukan (gagal berturut-turut: 4x)
+2026-12-02 15:47:57 [CRITICAL] Backup gagal 4x berturut-turut! Perlu pengecekan segera.
+2026-12-02 15:48:00 [RECOVERY] Backup kembali normal setelah 4x gagal berturut-turut.

@@ -1,0 +1,153 @@
+﻿Eksperimen hapus/ubah baris modul reporting provision.sh - Anggota 4
+Waktu mulai: 2026-12-02 16:12:01 WIB
+Setiap eksperimen memakai salinan provision.sh dengan satu perubahan di container bersih.
+
+===================================================================
+## BASELINE - provision.sh asli (pembanding)
+===================================================================
+$ (3x run saat /data kosong -> lalu isi /data/order.txt -> 1x run sukses)
+$ cat /var/log/alert_report.txt
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 1x)
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 2x)
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 3x)
+    2026-12-02 16:12:01 [CRITICAL] Backup gagal 3x berturut-turut! Perlu pengecekan segera.
+    2026-12-02 16:12:01 [RECOVERY] Backup kembali normal setelah 3x gagal berturut-turut.
+$ /opt/provision/provision.sh status
+    === RINGKASAN STATUS BACKUP FOODGO ===
+    Status Terakhir    : SUKSES
+    Total Backup Sukses: 1
+    Total Error/Warn   : 3
+    Log Alert Terakhir :
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 1x)
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 2x)
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 3x)
+    2026-12-02 16:12:01 [CRITICAL] Backup gagal 3x berturut-turut! Perlu pengecekan segera.
+    2026-12-02 16:12:01 [RECOVERY] Backup kembali normal setelah 3x gagal berturut-turut.
+[exit code: 0]
+
+===================================================================
+## R01 - hapus 'echo "$new_count" > "$FAIL_COUNT_FILE"' di handle_reporting()
+===================================================================
+Perubahan terhadap provision.sh asli (diff):
+    215d214
+    <         echo "$new_count" > "$FAIL_COUNT_FILE"
+$ /opt/provision/provision.sh run (3x saat /data kosong)
+$ cat /var/log/alert_report.txt
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 1x)
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 1x)
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 1x)
+$ ls -l /run/foodgo-fail.count
+    ls: cannot access '/run/foodgo-fail.count': No such file or directory
+[exit code: 2]
+
+===================================================================
+## R02 - hapus 'echo 0 > "$FAIL_COUNT_FILE"' (reset counter saat sukses)
+===================================================================
+Perubahan terhadap provision.sh asli (diff):
+    212d211
+    <         echo 0 > "$FAIL_COUNT_FILE"
+$ (2x gagal saat /data kosong, lalu isi /data/order.txt dan 2x run sukses)
+$ cat /var/log/alert_report.txt
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 1x)
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 2x)
+    2026-12-02 16:12:02 [RECOVERY] Backup kembali normal setelah 2x gagal berturut-turut.
+    2026-12-02 16:12:02 [RECOVERY] Backup kembali normal setelah 2x gagal berturut-turut.
+$ /opt/provision/provision.sh status
+    === RINGKASAN STATUS BACKUP FOODGO ===
+    Status Terakhir    : GAGAL (gagal berturut-turut: 2x)
+    Total Backup Sukses: 2
+    Total Error/Warn   : 2
+    Log Alert Terakhir :
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 1x)
+    2026-12-02 16:12:01 [ALERT] Backup Gagal: Folder sumber /data kosong (gagal berturut-turut: 2x)
+    2026-12-02 16:12:02 [RECOVERY] Backup kembali normal setelah 2x gagal berturut-turut.
+    2026-12-02 16:12:02 [RECOVERY] Backup kembali normal setelah 2x gagal berturut-turut.
+[exit code: 0]
+
+===================================================================
+## R03 - hapus pengisian variabel LAST_ERROR di run_backup()
+===================================================================
+Perubahan terhadap provision.sh asli (diff):
+    50d49
+    <         LAST_ERROR="Folder sumber ${SOURCE_DIR} tidak ditemukan"
+    57d55
+    <         LAST_ERROR="Folder sumber ${SOURCE_DIR} kosong"
+    64d61
+    <         LAST_ERROR="Gagal membuat folder tujuan ${target_dir}"
+    75d71
+    <             LAST_ERROR="Proses rsync gagal saat menyalin ke ${target_dir}"
+    84d79
+    <             LAST_ERROR="Proses cp gagal saat menyalin ke ${target_dir}"
+$ (uji 1: /data kosong; uji 2: /data dihapus)
+$ cat /var/log/alert_report.txt
+    2026-12-02 16:12:02 [ALERT] Backup Gagal: Penyebab tidak diketahui (gagal berturut-turut: 1x)
+    2026-12-02 16:12:02 [ALERT] Backup Gagal: Penyebab tidak diketahui (gagal berturut-turut: 2x)
+
+===================================================================
+## R04 - hapus pemanggilan 'handle_reporting 1' di run_once()
+===================================================================
+Perubahan terhadap provision.sh asli (diff):
+    276d275
+    <         handle_reporting 1
+$ /opt/provision/provision.sh run (2x saat /data kosong)
+$ cat /var/log/automation.log
+    2026-12-02 16:12:02 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261202-161202
+    2026-12-02 16:12:02 - [WARN] Folder sumber /data kosong. Tidak ada file yang di-backup.
+    2026-12-02 16:12:02 - [INFO] Memulai proses backup dari /data ke /backup/backup-20261202-161202
+    2026-12-02 16:12:02 - [WARN] Folder sumber /data kosong. Tidak ada file yang di-backup.
+$ ls -l /var/log/alert_report.txt
+    ls: cannot access '/var/log/alert_report.txt': No such file or directory
+[exit code: 2]
+$ /opt/provision/provision.sh status
+    === RINGKASAN STATUS BACKUP FOODGO ===
+    Status Terakhir    : BELUM ADA EKSEKUSI
+    Total Backup Sukses: 0
+    Total Error/Warn   : 2
+    Log Alert Terakhir :
+      (Belum ada alert tercatat)
+[exit code: 0]
+
+===================================================================
+## R05 - ubah append '>>' menjadi overwrite '>' di write_report()
+===================================================================
+Perubahan terhadap provision.sh asli (diff):
+    196c196
+    <     echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "$REPORT_FILE"
+    ---
+    >     echo "$(date '+%Y-%m-%d %H:%M:%S') $1" > "$REPORT_FILE"
+$ /opt/provision/provision.sh run (3x saat /data kosong)
+$ cat /var/log/alert_report.txt
+    2026-12-02 16:12:02 [CRITICAL] Backup gagal 3x berturut-turut! Perlu pengecekan segera.
+$ wc -l /var/log/alert_report.txt
+    1 /var/log/alert_report.txt
+
+===================================================================
+## R06 - hapus cabang 'status) check_status ;;' di case MODE
+===================================================================
+Perubahan terhadap provision.sh asli (diff):
+    297d296
+    <     status) check_status ;;
+$ /opt/provision/provision.sh status
+    Pemakaian: /opt/provision/provision.sh [boot|run|status]
+[exit code: 2]
+
+===================================================================
+## R07 - hapus '${REPORT_FILE}' dari konfigurasi setup_logrotate()
+===================================================================
+Perubahan terhadap provision.sh asli (diff):
+    108c108
+    < ${LOG_FILE} ${ERR_LOG} ${REPORT_FILE} {
+    ---
+    > ${LOG_FILE} ${ERR_LOG} {
+$ timeout 2 /opt/provision/provision.sh boot && logrotate -f /etc/logrotate.d/foodgo-automation
+$ ls -l /var/log/automation.log* /var/log/alert_report.txt*
+    -rw-r--r-- 1 root root  96 Dec  2 16:12 /var/log/alert_report.txt
+    -rw-r--r-- 1 root root   0 Dec  2 16:12 /var/log/automation.log
+    -rw-r--r-- 1 root root 759 Dec  2 16:12 /var/log/automation.log.1
+Pembanding (provision.sh asli dengan REPORT_FILE di setup_logrotate):
+    -rw-r--r-- 1 root root   0 Dec  2 16:12 /var/log/alert_report.txt
+    -rw-r--r-- 1 root root  96 Dec  2 16:12 /var/log/alert_report.txt.1
+    -rw-r--r-- 1 root root   0 Dec  2 16:12 /var/log/automation.log
+    -rw-r--r-- 1 root root 759 Dec  2 16:12 /var/log/automation.log.1
+
+Waktu selesai: 2026-12-02 16:12:06 WIB

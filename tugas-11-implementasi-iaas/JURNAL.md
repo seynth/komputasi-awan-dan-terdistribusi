@@ -113,6 +113,41 @@ Setiap uji memakai salinan `provision.sh` dengan satu perubahan, dibangun sebaga
 | S06 | Baris `SHELL=` dan `PATH=` di file cron | Job gagal karena perintah tidak ditemukan | Dugaan meleset. Backup tetap berjalan, karena PATH bawaan cron (`/usr/bin:/bin`) sudah memuat `flock`, `rsync`, dan `tail`, sedangkan `logrotate` dipanggil dengan path absolut. Baris itu tetap dipertahankan supaya job tidak bergantung pada default cron. |
 | S07 | `acquire_lock \|\| exit 0` | Backup bentrok tidak dicegah | Kunci dipegang proses lain selama uji, tapi backup tetap jalan setiap menit tanpa `[WARN]`. Di container pembanding, kondisi yang sama menghasilkan `[WARN] Backup sebelumnya masih berjalan` (bagian 5 log scheduler). |
 
+## Penjelasan modul reporting dan uji hapus baris (Anggota 4)
+
+### Fungsi tiap bagian
+
+| Bagian `provision.sh` | Fungsi |
+|---|---|
+| Variabel `REPORT_FILE`, `FAIL_COUNT_FILE`, `ALERT_THRESHOLD`, `LAST_ERROR` | Menentukan lokasi file laporan alert (`/var/log/alert_report.txt`), file penyimpanan counter gagal beruntun (`/run/foodgo-fail.count`), ambang eskalasi kritis (default `3` kali), dan penampung alasan error terakhir. |
+| Pengisian `LAST_ERROR` di `run_backup()` | Menyimpan penyebab spesifik kegagalan (folder `/data` tidak ditemukan, `/data` kosong, `mkdir -p` gagal, atau `rsync`/`cp` gagal) sebelum mengembalikan exit code `1`. |
+| Pembaruan `setup_logrotate()` | Menambahkan `${REPORT_FILE}` ke daftar file yang dirotasi agar `/var/log/alert_report.txt` ikut terkompresi dan dibatasi maksimal 7 arsip seperti `automation.log`. |
+| `write_report()` | Memastikan direktori laporan tersedia lalu menambahkan entri baru ber-timestamp WIB ke `/var/log/alert_report.txt` menggunakan mode append (`>>`). |
+| `handle_reporting()` | Membaca angka gagal sebelumnya dari `/run/foodgo-fail.count`. Jika backup gagal, menaikkan counter `+1`, menulis `[ALERT]` beserta alasan error, dan menulis `[CRITICAL]` bila mencapai `ALERT_THRESHOLD`. Jika backup kembali berhasil setelah sebelumnya gagal, menulis `[RECOVERY]` dan me-reset counter ke `0`. |
+| `check_status()` & mode `status` | Membaca log otomasi, file laporan alert, dan file counter untuk mencetak ringkasan status terakhir (`SUKSES` atau `GAGAL`), total eksekusi sukses/error, serta 5 baris alert terakhir lewat `provision.sh status`. |
+| Pemanggilan di `run_once()` | Memeriksa hasil eksekusi `run_backup()` dan meneruskan status `0` atau `1` ke `handle_reporting()` sehingga reporting aktif baik saat boot, cron otomatis, maupun uji manual. |
+
+### Uji hapus baris
+
+Setiap uji memakai salinan `provision.sh` dengan satu perubahan di dalam container sementara (`docker run --rm`), lalu dibandingkan terhadap `BASELINE` (`provision.sh` asli: 3x gagal menghasilkan `1x`, `2x`, `3x`, `[CRITICAL]`, dan 1x sukses menghasilkan `[RECOVERY]` dengan status akhir `SUKSES`). Perintah, diff, dan output lengkap tersimpan di `bukti/anggota4-uji-hapus-baris.log`.
+
+| Uji | Yang dihapus atau diubah | Dugaan awal | Hasil |
+|---|---|---|---|
+| R01 | Hapus `echo "$new_count" > "$FAIL_COUNT_FILE"` di `handle_reporting()` | Counter gagal tidak tersimpan antar-proses | Terbukti. File `/run/foodgo-fail.count` tidak pernah dibuat (`No such file or directory`, exit 2). Ketiga kegagalan beruntun tercatat `(gagal berturut-turut: 1x)` semua dan `[CRITICAL]` tidak pernah terpicu. |
+| R02 | Hapus `echo 0 > "$FAIL_COUNT_FILE"` (reset counter saat sukses) | Status tidak kembali normal setelah backup pulih | Terbukti. Setelah 2x gagal lalu 2x sukses, pesan `[RECOVERY]` tercetak berulang di setiap eksekusi sukses, dan `provision.sh status` tetap keliru melaporkan `Status Terakhir : GAGAL (gagal berturut-turut: 2x)` walau `Total Backup Sukses: 2`. |
+| R03 | Hapus semua baris pengisian `LAST_ERROR="..."` di `run_backup()` | Alert tetap tercatat tapi tanpa alasan spesifik | Terbukti. Counter tetap naik (`1x`, `2x`), tetapi isi alert jatuh ke nilai fallback `Penyebab tidak diketahui` untuk skenario `/data` kosong maupun `/data` dihapus. |
+| R04 | Hapus pemanggilan `handle_reporting 1` di `run_once()` | Kegagalan backup tidak masuk ke laporan alert | Terbukti. `automation.log` tetap mencatat 2 `[WARN]`, tetapi `/var/log/alert_report.txt` tidak pernah terbuat (exit 2) dan `provision.sh status` menampilkan `Status Terakhir : BELUM ADA EKSEKUSI`. |
+| R05 | Ubah append `>>` menjadi overwrite `>` di `write_report()` | Riwayat alert sebelumnya tertimpa | Terbukti. Setelah 3x gagal, hanya tersisa 1 baris (`[CRITICAL]`) di `/var/log/alert_report.txt` (`wc -l` = 1), sehingga jejak 3 baris `[ALERT]` beserta penyebab errornya hilang. |
+| R06 | Hapus cabang `status) check_status ;;` di `case "$MODE"` | Perintah `provision.sh status` ditolak | Terbukti. Menjalankan `provision.sh status` gagal dengan pesan `Pemakaian: /opt/provision/provision.sh [boot\|run\|status]` dan exit code `2`. |
+| R07 | Hapus `${REPORT_FILE}` dari konfigurasi `setup_logrotate()` \vert{} `alert_report.txt` tidak ikut dirotasi \vert{} Terbukti. Saat `logrotate -f` dijalankan, `automation.log` terotasi menjadi `automation.log.1` (759 B), sementara `alert_report.txt` tetap utuh (96 B) tanpa arsip `.1`. Pada baseline, keduanya terotasi menjadi file baru 0 B dan arsip `.1`. \vert{}  ### Bukti & kendala pengujian (Anggota 4)  - **Kendala simulasi gagal tujuan `/backup`:** Menghapus folder `/backup` (`rm -rf /backup`) tidak memicu kegagalan karena `run_backup()` menjalankan `mkdir -p "$target_dir"` yang otomatis membuat ulang `/backup` sebagai root. Solusinya, simulasi disk penuh diuji dengan me-mount `tmpfs` berkapasitas 4 KB pada `/backup` (`--mount type=tmpfs,destination=/backup,tmpfs-size=4096`) dan menyalin file 10 KB sehingga `rsync` gagal dengan error `No space left on device (28)` dan tertangkap oleh modul reporting.
+- **Ringkasan bukti (`bukti/anggota4-uji-reporting.log`):**
+  1. Saat boot awal dan cron menit berikutnya dengan `/data` kosong, `alert_report.txt` mencatat `[ALERT]` beruntun hingga memicu `[CRITICAL] Backup gagal 3x berturut-turut!`.
+  2. Setelah `/data` dihapus (`rm -rf /data`), eksekusi berikutnya mencatat `[ALERT] Backup Gagal: Folder sumber /data tidak ditemukan (gagal berturut-turut: 4x)` beserta `[CRITICAL]`.
+  3. Pada uji `tmpfs` 4 KB di `/backup`, kegagalan `rsync` tercatat sebagai `[ALERT] Backup Gagal: Proses rsync gagal saat menyalin ke /backup/backup-...`.
+  4. Setelah `/data` dibuat kembali dan diisi `/data/order.txt`, eksekusi berikutnya mencatat `[RECOVERY] Backup kembali normal setelah 4x gagal berturut-turut.` dan `provision.sh status` menampilkan `Status Terakhir : SUKSES`.
+
+---
+
 ### Catatan untuk anggota lain
 
 - Anggota 4 (reporting): panggil fungsi reporting dari `run_once`, sesudah `run_backup`, memakai exit code-nya. Jangan menaruhnya di `boot`, karena `boot` hanya berjalan sekali. Kalau ingin `alert_report.txt` ikut dirotasi, tambahkan path-nya ke baris pertama blok di `setup_logrotate`.

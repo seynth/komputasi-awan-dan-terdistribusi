@@ -2,12 +2,14 @@
 # Tugas 11 - Script Otomasi Perusahaan
 #   Modul Inti      (Anggota 2): backup /data ke /backup dengan timestamp + error handling
 #   Modul Scheduler (Anggota 3): cron, log rotation, dan menjaga container tetap hidup
+#   Modul Reporting (Anggota 4): pencatatan alert gagal, counter kegagalan beruntun, dan ringkasan status
 #
 # Mode pemanggilan:
-#   provision.sh boot   menyiapkan cron + logrotate, backup pertama, lalu jaga container
-#   provision.sh run    satu kali backup saja (dipakai cron dan uji manual)
-#   provision.sh        tanpa argumen: "boot" jika skrip ini PID 1 (dijalankan ENTRYPOINT),
-#                       selain itu "run" (misalnya bash /opt/provision/provision.sh dari shell)
+#   provision.sh boot    menyiapkan cron + logrotate, backup pertama, lalu jaga container
+#   provision.sh run     satu kali backup + reporting (dipakai cron dan uji manual)
+#   provision.sh status  menampilkan ringkasan status SUKSES/GAGAL dan alert terakhir
+#   provision.sh         tanpa argumen: "boot" jika skrip ini PID 1 (dijalankan ENTRYPOINT),
+#                        selain itu "run" (misalnya bash /opt/provision/provision.sh dari shell)
 
 set -uo pipefail
 
@@ -23,7 +25,13 @@ ERR_LOG="/var/log/automation-error.log"            # stderr job cron (pesan ment
 LOGROTATE_CONF="/etc/logrotate.d/foodgo-automation"
 LOCK_FILE="/run/foodgo-backup.lock"                # mencegah dua backup berjalan bersamaan
 
-mkdir -p "$(dirname "$LOG_FILE")"
+# --- Konfigurasi modul reporting ---
+REPORT_FILE="/var/log/alert_report.txt"            # file laporan alert & recovery
+FAIL_COUNT_FILE="/run/foodgo-fail.count"           # counter gagal berturut-turut antar-eksekusi cron
+ALERT_THRESHOLD="${ALERT_THRESHOLD:-3}"            # batas gagal beruntun untuk eskalasi [CRITICAL]
+LAST_ERROR=""
+
+mkdir -p "$(dirname "$LOG_FILE")" "$(dirname "$REPORT_FILE")" "$(dirname "$FAIL_COUNT_FILE")"
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a "$LOG_FILE"
@@ -33,23 +41,27 @@ run_backup() {
     local timestamp
     timestamp="$(date '+%Y%m%d-%H%M%S')"
     local target_dir="${BACKUP_DIR}/backup-${timestamp}"
+    LAST_ERROR=""
 
     log "[INFO] Memulai proses backup dari ${SOURCE_DIR} ke ${target_dir}"
 
     # Error handling 1: pastikan folder sumber tersedia
     if [ ! -d "$SOURCE_DIR" ]; then
+        LAST_ERROR="Folder sumber ${SOURCE_DIR} tidak ditemukan"
         log "[ERROR] Folder sumber ${SOURCE_DIR} tidak ditemukan. Backup dibatalkan."
         return 1
     fi
 
     # Error handling 2: pastikan folder sumber tidak kosong
     if [ -z "$(ls -A "$SOURCE_DIR")" ]; then
+        LAST_ERROR="Folder sumber ${SOURCE_DIR} kosong"
         log "[WARN] Folder sumber ${SOURCE_DIR} kosong. Tidak ada file yang di-backup."
         return 1
     fi
 
     # Pastikan folder tujuan backup tersedia
     if ! mkdir -p "$target_dir"; then
+        LAST_ERROR="Gagal membuat folder tujuan ${target_dir}"
         log "[ERROR] Gagal membuat folder tujuan ${target_dir}."
         return 1
     fi
@@ -60,6 +72,7 @@ run_backup() {
             log "[SUCCESS] Backup dengan rsync berhasil disimpan di ${target_dir}"
             return 0
         else
+            LAST_ERROR="Proses rsync gagal saat menyalin ke ${target_dir}"
             log "[ERROR] Proses rsync gagal saat menyalin ke ${target_dir}"
             return 1
         fi
@@ -68,6 +81,7 @@ run_backup() {
             log "[SUCCESS] Backup dengan cp berhasil disimpan di ${target_dir}"
             return 0
         else
+            LAST_ERROR="Proses cp gagal saat menyalin ke ${target_dir}"
             log "[ERROR] Proses cp gagal saat menyalin ke ${target_dir}"
             return 1
         fi
@@ -91,7 +105,7 @@ acquire_lock() {
 # tidak ada systemd, jadi kita memicunya sendiri lewat cron (lihat setup_cron).
 setup_logrotate() {
     cat > "$LOGROTATE_CONF" <<EOF
-${LOG_FILE} ${ERR_LOG} {
+${LOG_FILE} ${ERR_LOG} ${REPORT_FILE} {
     su root root
     daily
     maxsize 1M
@@ -175,6 +189,73 @@ keep_alive() {
     wait "$TAIL_PID"
 }
 
+# Modul Reporting (Anggota 4)
+
+write_report() {
+    mkdir -p "$(dirname "$REPORT_FILE")"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "$REPORT_FILE"
+}
+
+handle_reporting() {
+    local exit_status="$1"
+    local prev_count=0
+
+    if [ -f "$FAIL_COUNT_FILE" ]; then
+        prev_count="$(cat "$FAIL_COUNT_FILE" 2>/dev/null || echo 0)"
+        [[ "$prev_count" =~ ^[0-9]+$ ]] || prev_count=0
+    fi
+
+    if [ "$exit_status" -eq 0 ]; then
+        if [ "$prev_count" -gt 0 ]; then
+            write_report "[RECOVERY] Backup kembali normal setelah ${prev_count}x gagal berturut-turut."
+        fi
+        echo 0 > "$FAIL_COUNT_FILE"
+    else
+        local new_count=$((prev_count + 1))
+        echo "$new_count" > "$FAIL_COUNT_FILE"
+        local reason="${LAST_ERROR:-Penyebab tidak diketahui}"
+
+        write_report "[ALERT] Backup Gagal: ${reason} (gagal berturut-turut: ${new_count}x)"
+
+        if [ "$new_count" -ge "$ALERT_THRESHOLD" ]; then
+            write_report "[CRITICAL] Backup gagal ${new_count}x berturut-turut! Perlu pengecekan segera."
+        fi
+    fi
+}
+
+check_status() {
+    local fail_count=0
+    local total_success=0
+    local total_error=0
+
+    if [ -f "$FAIL_COUNT_FILE" ]; then
+        fail_count="$(cat "$FAIL_COUNT_FILE" 2>/dev/null || echo 0)"
+        [[ "$fail_count" =~ ^[0-9]+$ ]] || fail_count=0
+    fi
+
+    if [ -f "$LOG_FILE" ]; then
+        total_success="$(grep -c '\[SUCCESS\]' "$LOG_FILE" || true)"
+        total_error="$(grep -cE '\[(ERROR|WARN)\]' "$LOG_FILE" || true)"
+    fi
+
+    echo "=== RINGKASAN STATUS BACKUP FOODGO ==="
+    if [ "$fail_count" -gt 0 ]; then
+        echo "Status Terakhir    : GAGAL (gagal berturut-turut: ${fail_count}x)"
+    elif [ "$total_success" -gt 0 ]; then
+        echo "Status Terakhir    : SUKSES"
+    else
+        echo "Status Terakhir    : BELUM ADA EKSEKUSI"
+    fi
+    echo "Total Backup Sukses: ${total_success}"
+    echo "Total Error/Warn   : ${total_error}"
+    echo "Log Alert Terakhir :"
+    if [ -f "$REPORT_FILE" ]; then
+        tail -n 5 "$REPORT_FILE"
+    else
+        echo "  (Belum ada alert tercatat)"
+    fi
+}
+
 boot() {
     log "[INFO] ===== Boot VM: provisioning dimulai (PID $$) ====="
     setup_logrotate
@@ -188,7 +269,13 @@ boot() {
 
 run_once() {
     acquire_lock || exit 0
-    run_backup
+    if run_backup; then
+        handle_reporting 0
+        return 0
+    else
+        handle_reporting 1
+        return 1
+    fi
 }
 
 # Menentukan mode. ENTRYPOINT menjalankan skrip ini sebagai PID 1. Dengan
@@ -205,7 +292,8 @@ detect_mode() {
 
 MODE="${1:-$(detect_mode)}"
 case "$MODE" in
-    boot) boot ;;
-    run)  run_once ;;
-    *)    echo "Pemakaian: $0 [boot|run]" >&2; exit 2 ;;
+    boot)   boot ;;
+    run)    run_once ;;
+    status) check_status ;;
+    *)      echo "Pemakaian: $0 [boot|run|status]" >&2; exit 2 ;;
 esac

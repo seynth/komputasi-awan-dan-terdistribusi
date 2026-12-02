@@ -174,3 +174,50 @@ docker stop (SIGTERM) -->  shutdown: matikan tail dan cron, exit 0
 #### 2. Bukti
  
 `bukti/anggota3-uji-scheduler.log` mencatat container yang dibiarkan berjalan tanpa perintah manual: cron memicu backup di awal setiap menit, folder `backup-<timestamp>` bertambah, rotasi log tidak memutus pencatatan, `flock` melewati giliran yang bentrok, dan `docker stop` selesai rapi. Log ini dibuat oleh `bukti/anggota3-uji-scheduler.ps1`.
+
+<br>
+
+### Modul Reporting & Alerting
+
+#### 1. Alur Kerja
+Modul reporting bertugas menangkap setiap kegagalan dari fungsi `run_backup()`, mencatatnya ke `/var/log/alert_report.txt`, melacak kegagalan berturut-turut antar-eksekusi `cron`, serta menyediakan ringkasan status melalui argumen `status`:
+
+1. **Penangkapan Penyebab Error (`LAST_ERROR`):** Setiap cabang validasi maupun eksekusi gagal di `run_backup()` (folder `/data` tidak ditemukan, `/data` kosong, gagal membuat folder tujuan, atau `rsync`/`cp` gagal karena disk penuh) mengisi variabel `LAST_ERROR` sebelum mengembalikan *exit code* `1`.
+2. **Pelacakan Kegagalan Beruntun (`handle_reporting()`):** Karena setiap eksekusi `cron` berjalan sebagai proses terpisah, jumlah kegagalan berturut-turut disimpan ke file state `/run/foodgo-fail.count`:
+   - Saat backup gagal, nilai counter bertambah `+1` dan entri `[ALERT]` ditulis ke `/var/log/alert_report.txt` lengkap dengan *timestamp* dan penyebab spesifiknya.
+   - Jika kegagalan mencapai ambang batas `ALERT_THRESHOLD` (default `3` kali berturut-turut), modul otomatis menambahkan entri eskalasi `[CRITICAL]`.
+   - Saat backup kembali berhasil setelah sebelumnya gagal, modul mencatat `[RECOVERY]` ke `/var/log/alert_report.txt` dan me-reset counter ke `0`.
+3. **Ringkasan Status (`provision.sh status`):** Fungsi `check_status()` membaca `/var/log/automation.log`, `/var/log/alert_report.txt`, dan `/run/foodgo-fail.count` untuk menampilkan status terakhir (`SUKSES` atau `GAGAL`), total eksekusi sukses/gagal, serta 5 baris alert terakhir.
+
+#### 2. Bukti Pengujian Skenario Gagal
+Pengujian dilakukan dengan memicu empat skenario beruntun pada container dan menyimpan hasilnya ke `bukti/anggota4-uji-reporting.log`:
+- **Folder `/data` kosong (default saat boot & cron awal):** Mencatat `[ALERT]` secara otomatis hingga eskalasi `[CRITICAL]` pada kegagalan ke-3 berturut-turut.
+- **Folder `/data` dihapus (`rm -rf /data`):** Mencatat `[ALERT] Backup Gagal: Folder sumber /data tidak ditemukan` dan eskalasi `[CRITICAL]` ke-4.
+- **Simulasi disk penuh di `/backup` (`--mount type=tmpfs,destination=/backup,tmpfs-size=4096`):** Menangkap kegagalan `rsync` akibat `No space left on device (28)` ke `/var/log/alert_report.txt`.
+- **Pemulihan (*Recovery*) & cek status:** Setelah `/data` diisi kembali, eksekusi berikutnya mencatat `[RECOVERY]` dan `provision.sh status` menampilkan `Status Terakhir : SUKSES`.
+
+---
+
+## Analisis 3: Estimasi Biaya VM Cloud — AWS EC2 (Anggota 4)
+
+### 1. Pemilihan Spesifikasi Instance
+Skrip otomasi `provision.sh` hanya menjalankan proses ringan berbasis Bash (`cron`, `rsync`, `logrotate`) tanpa layanan web berat maupun database. Pada skenario deployment nyata di AWS EC2, tipe instance kelas *burstable* terkecil sudah memadai:
+- **`t3.micro` (2 vCPU, 1 GiB RAM, arsitektur AWS Nitro):** Pilihan utama karena lebih modern, performa burst CPU lebih tinggi, tersedia di region terdekat Indonesia (`ap-southeast-3` Jakarta maupun `ap-southeast-1` Singapura), serta tarif per jamnya sedikit lebih murah dibandingkan generasi sebelumnya.
+- **`t2.micro` (1 vCPU, 1 GiB RAM):** Alternatif generasi lama yang umumnya menjadi default Free Tier di region lama (seperti `us-east-1`), dengan spesifikasi 1 vCPU yang juga masih mencukupi untuk workload ini.
+
+### 2. Rincian Estimasi Biaya di Luar Batas Free Tier (24/7 — 720 Jam/Bulan)
+Jika masa AWS Free Tier (12 bulan pertama untuk 750 jam/bulan `t2.micro`/`t3.micro` dan 30 GB EBS) telah habis dan server dijalankan penuh selama 30 hari (**24 jam × 30 hari = 720 jam/bulan**), estimasi biaya bulanan pada region Asia Pasifik (Singapura/Jakarta, asumsi kurs ~Rp16.000/USD) adalah sebagai berikut:
+
+| Komponen Layanan AWS | Spesifikasi & Asumsi Penggunaan | Estimasi Tarif Satuan | Estimasi Biaya / Bulan (720 Jam) |
+|---|---|---|---|
+| **Compute: EC2 `t3.micro`** | Linux On-Demand, aktif 24/7 (720 jam) | ~$0,0132 / jam *(~$0,0104/jam di US East)* | **~$9,50** *(~Rp152.000)* |
+| **Compute (Alternatif `t2.micro`)** | Linux On-Demand, aktif 24/7 (720 jam) | ~$0,0146 / jam *(~$0,0116/jam di US East)* | *~$10,51 (~Rp168.000)* |
+| **Storage: Amazon EBS (`gp3`)** | 20 GB SSD (8 GB OS Ubuntu + 12 GB `/data`, `/backup`, log) | ~$0,096 / GB-bulan | **~$1,92** *(~Rp31.000)* |
+| **Networking: Public IPv4** | 1 alamat IPv4 publik aktif untuk akses SSH (720 jam) | ~$0,005 / jam | **~$3,60** *(~Rp58.000)* |
+| **Data Transfer Out (Egress)** | Backup lokal antar-folder di dalam instance (<100 GB/bulan) | $0,00 (100 GB pertama gratis) | **$0,00** *(Rp0)* |
+| **Total Estimasi (`t3.micro`)** | **Instance + 20 GB EBS `gp3` + 1 Public IPv4** | — | **~$15,02 / bulan** *(~Rp240.000)* |
+
+### 3. Strategi Optimasi Biaya di Lingkungan Produksi
+- **Menghilangkan biaya Public IPv4 (~$3,60/bulan):** Menempatkan instance di *private subnet* dan mengakses server melalui **AWS Systems Manager (SSM) Session Manager** atau alamat IPv6 menekan total biaya menjadi sekitar **~$11,42/bulan (~Rp183.000)**.
+- **Memindahkan arsip backup ke Amazon S3:** Menyimpan hasil `/backup` langsung ke **Amazon S3 Standard** (~$0,023–$0,025/GB-bulan) lebih hemat daripada terus menambah kapasitas volume EBS jika ukuran data membesar.
+- **Komitmen jangka panjang atau arsitektur serverless:** Untuk server yang berjalan terus-menerus, penggunaan *EC2 Instance Savings Plans* 1 tahun umumnya memangkas biaya compute sekitar 30–40%. Sebaliknya, jika tugas otomasi hanya berjalan sesekali (misalnya per jam/harian) tanpa perlu server aktif 24 jam, memindahkan logika ke **AWS Lambda + Amazon EventBridge** membuat biaya komputasi mendekati nol.
